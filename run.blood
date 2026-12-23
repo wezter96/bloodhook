@@ -127,8 +127,9 @@ priv fn World.together(w: World, log: Log, stop: std.sync.Atomic<u32>, s: Scope,
     needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys }
 {
     let list: Vec<Numbered> = [Numbered { id: i, job: jobs[i].clone() } for i in 0..jobs.len()]
-    let out: Vec<Res> = std.tasks.par_map_dynamic(list.view_of(), 1, { n =>
-        let r: Res = w.run_job(log, stop, s, n.id, n.job)
+    // Jobs mostly wait for their programs, so they all start at once, also on a computer with few cores.
+    let out: Vec<Res> = std.tasks.for_n_bounded(list.len(), list.len() + 1, { i =>
+        let r: Res = w.run_job(log, stop, s, list[i].id, list[i].job)
         r.at = std.sys.Clock.now()
         r
     })

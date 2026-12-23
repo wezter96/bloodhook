@@ -131,6 +131,7 @@ priv fn pump(log: Log, move c: std.sys.IoChild, input: Option<std.bytes.Bytes>, 
         c.close_stdin()
     }
     let open: bool = true
+    let nap: u64 = 20000
     loop {
         let now: u64 = std.sys.Clock.now()
         let late: bool = until > 0 && now >= until
@@ -140,11 +141,13 @@ priv fn pump(log: Log, move c: std.sys.IoChild, input: Option<std.bytes.Bytes>, 
             let n: Option<u64> = try { .Some(c.read_stdout_within(mut buf, slice)?) } catch { e => if e.kind is .TimedOut { .None } else { .Some(0) } }
             if n is .Some(got) { if got == 0 { open = false } else { sink.take(log, mut buf) } }
         } else {
-            let gone: Option<std.sys.Exit> = try { c.wait_within(slice)? } catch { _ => .None }
+            // A program closes its output a moment before it is gone. `wait_within` sleeps up to 10 ms between looks, so ask for short waits first.
+            let gone: Option<std.sys.Exit> = try { c.wait_within(if nap < slice { nap } else { slice })? } catch { _ => .None }
             if gone is .Some(e) {
                 let _ = try { c.close_exit()? } catch { _ => e }
                 return (if e == (std.sys.Exit.Code { code: 0 }) { "" } else { exit_text(e) }, false)
             }
+            if nap < SLICE { nap = nap * 2 }
         }
     }
 }

@@ -44,7 +44,8 @@ def make(tool, name, jobs, files):
         open(f'{d}/src/{i % 20}/f{i}.ts', 'w').write('x\n')
     f, text = config(tool, jobs)
     open(f'{d}/{f}', 'w').write(text)
-    sh('git add -A; git commit -qm i')
+    # Git rereads every file as young as its index. Real repos have old files, so make these old too.
+    sh('find . -path ./.git -prune -o -type f -exec touch -t 202001010000 {} +; git add -A; git commit -qm i')
     r = sh(CMD[tool] + ' install')
     assert r.returncode == 0, (tool, r.stderr)
     sh('for i in 1 2 3 4 5; do echo y >> src/$i/f$i.ts; done; git add -A')
