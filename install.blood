@@ -162,7 +162,7 @@ priv fn write_hooks(repo: Repo, log: Log, c: Config, only: Vec<str>, force: bool
 priv fn write_all_hooks(repo: Repo, log: Log, c: Config, only: Vec<str>, force: bool) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Fault } {
     let dir: str = repo.hooks_dir(log)?
     try { make_dir(dir)? } catch { Fault { message } => fail Fault { message: "could not create hooks dir: ${message}" } }
-    let a: HookArgs = HookArgs { rc: c.rc.clone(), program: c.lefthook.clone(), must: c.assert_installed }
+    let a: HookArgs = HookArgs { rc: c.rc.clone(), program: c.lefthook.clone(), must: c.assert_installed ?? true }
     for h in c.hooks { roots_of(h.commands, mut a.roots); roots_of(h.jobs, mut a.roots) }
     let done: Vec<str> = []
     for h in c.hooks {

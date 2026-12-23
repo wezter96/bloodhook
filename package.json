@@ -1,6 +1,6 @@
 {
   "name": "bloodhook",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Alpha: lefthook 2.3.3 rewritten in Blood. Fast Git hooks with the same config.",
   "keywords": ["git", "hooks", "git-hooks", "pre-commit", "lefthook", "blood"],
   "homepage": "https://github.com/wezter96/bloodhook#readme",

@@ -10,7 +10,7 @@ Same config. Same commands. Less waiting.
 </div>
 
 > [!WARNING]
-> **Alpha, version 0.0.2.** Blood itself is early pre-alpha. bloodhook runs on macOS with Apple silicon and on x64 Linux. This is an independent project, not made or endorsed by the lefthook or Blood teams.
+> **Alpha, version 0.0.3.** Blood itself is early pre-alpha. bloodhook runs on macOS with Apple silicon and on x64 Linux. This is an independent project, not made or endorsed by the lefthook or Blood teams.
 
 ## Speed
 
@@ -52,10 +52,12 @@ The commands, options and `LEFTHOOK_*` variables are lefthook's, so [its documen
 
 - It passes all 67 of lefthook's own end-to-end tests: `tests/suite.sh ./bloodhook`.
 - In 362 side-by-side commands, 331 gave the same output, about 19 of them with parallel jobs in another order. In 21, both failed with the same exit code but different words. The other 10 come from the date, shell, glob and colour differences below: `tests/compare.py`.
+- Jobs on a real terminal, and hooks whose program is gone: `tests/terminal.py`.
 - In 90 random repos with staged, unstaged and partly staged changes, both tools left the files and the index in the same state: `tests/fuzz.py`.
 
 What differs:
 
+- If a Git hook cannot find the program, for example after a cleared package cache, it stops the commit or push. lefthook lets it through. Set `assert_lefthook_installed: false` for lefthook's behaviour.
 - `self-update` doesn't work. There is no version for Windows, Intel Macs or ARM Linux.
 - Telemetry is sent with `curl`. Without `curl`, nothing is sent.
 - `file_types` knows fewer old Office formats.

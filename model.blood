@@ -68,7 +68,8 @@ pub struct Config {
     pub colors: Val = Val {}
     pub extends: Vec<str> = []
     pub no_tty: bool = false
-    pub assert_installed: bool = false
+    /// Not set means yes, unlike lefthook: a hook that cannot find its program must not pass.
+    pub assert_installed: Option<bool> = .None
     pub skip_lfs: bool = false
     pub no_auto_install: bool = false
     pub non_git_hooks: bool = false
@@ -216,7 +217,7 @@ pub fn config_of(v: Val, move hooks: Vec<Hook>) -> Config fails { Fault } {
         colors: field(v, "colors"),
         extends: as_texts(field(v, "extends"), "extends")?,
         no_tty: as_flag(field(v, "no_tty"), "no_tty")?,
-        assert_installed: as_flag(field(v, "assert_lefthook_installed"), "assert_lefthook_installed")?,
+        assert_installed: if slot_fold(v, "assert_lefthook_installed") is .Some(_) { .Some(as_flag(field(v, "assert_lefthook_installed"), "assert_lefthook_installed")?) } else { .None },
         skip_lfs: as_flag(field(v, "skip_lfs"), "skip_lfs")?,
         no_auto_install: as_flag(field(v, "no_auto_install"), "no_auto_install")?,
         non_git_hooks: as_flag(field(v, "install_non_git_hooks"), "install_non_git_hooks")?,
@@ -347,7 +348,7 @@ pub fn config_val(c: Config, natural: bool) -> Val {
     put_any(mut v, "colors", c.colors)
     put_texts(mut v, "extends", c.extends)
     put_flag(mut v, "no_tty", c.no_tty)
-    put_flag(mut v, "assert_lefthook_installed", c.assert_installed)
+    put_flag(mut v, "assert_lefthook_installed", c.assert_installed ?? false)
     put_flag(mut v, "skip_lfs", c.skip_lfs)
     put_flag(mut v, "no_auto_install", c.no_auto_install)
     put_flag(mut v, "install_non_git_hooks", c.non_git_hooks)

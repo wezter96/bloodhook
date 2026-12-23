@@ -152,14 +152,33 @@ priv fn pump(log: Log, move c: std.sys.IoChild, input: Option<std.bytes.Bytes>, 
     }
 }
 
+/// The program and words of a command that needs no shell.
+priv fn direct_words(log: Log, t: Task, command: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if t.interactive || t.env.any({ e => e.0 == "PATH" }) || log.shell_functions { return .None }
+    let .Some(words) = simple_words(command) else { return .None }
+    let .Some(path) = program_of(log, words[0], t.dir) else { return .None }
+    let out: Vec<str> = [path.clone()]
+    for w in words[1..words.len()] { out.push(w.clone()) }
+    .Some(out)
+}
+
+/// Starts `direct` when there is one. When that fails, such as for a script without `#!`, the shell gets it.
+priv fn open_terminal(direct: Option<Vec<str>>, shell: Vec<str>, options: pty.SpawnOptions) -> pty.Pty needs { std.os.Libc, pty.PtySys } fails { std.sys.IoError } {
+    if direct is .Some(words) {
+        let rest: Vec<str> = words[1..words.len()].to_vec()
+        try { return pty.Pty.spawn(words[0], rest.view_of(), options)? } catch { _ => {} }
+    }
+    pty.Pty.spawn("/bin/sh", shell.view_of(), options)?
+}
+
 /// The same on a terminal of its own, so that programs keep their colours.
 priv fn on_terminal(log: Log, t: Task, command: str, until: u64, stop: std.sync.Atomic<u32>, mut sink: Sink) -> (str, bool)
-    needs { std.sys.Clock, std.sys.Stdio, std.os.Libc, pty.PtySys }
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.os.Libc, pty.PtySys }
 {
     let size: pty.WinSize = try { let w: std.sys.Winsize = std.os.term_winsize(1)?; pty.WinSize { rows: w.rows, cols: w.cols, xpixel: w.x_pixels, ypixel: w.y_pixels } } catch { _ => pty.WinSize { rows: 24, cols: 80 } }
     let options: pty.SpawnOptions = pty.SpawnOptions { cwd: t.dir.clone(), env: .Overlay(t.env.clone()), size: size }
     let args: Vec<str> = ["-c", command.clone()]
-    let started: std.Result<pty.Pty, str> = try { .Ok(pty.Pty.spawn("/bin/sh", args.view_of(), options)?) } catch { e => .Err("start command with PTY: ${e.kind}") }
+    let started: std.Result<pty.Pty, str> = try { .Ok(open_terminal(direct_words(log, t, command), args, options)?) } catch { e => .Err("start command with PTY: ${e.kind}") }
     match move started {
         .Err(e) => (e, false),
         .Ok(p) => {
@@ -191,14 +210,10 @@ priv fn one(log: Log, t: Task, command: str, child: Option<Vec<str>>, input: std
     cmd.cwd = t.dir.clone()
     cmd.env = child.clone()
     let direct: bool = false
-    if !t.interactive && !t.env.any({ e => e.0 == "PATH" }) && !log.shell_functions {
-        if simple_words(command) is .Some(words) {
-            if program_of(log, words[0], t.dir) is .Some(path) {
-                cmd.program = path.clone()
-                cmd.args = words[1..words.len()].to_vec()
-                direct = true
-            }
-        }
+    if direct_words(log, t, command) is .Some(words) {
+        cmd.program = words[0].clone()
+        cmd.args = words[1..words.len()].to_vec()
+        direct = true
     }
     let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: if t.use_stdin { .Pipe } else if t.interactive { .Inherit } else { .Null },
