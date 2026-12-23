@@ -107,6 +107,7 @@ c('msg','commit-msg:\n  jobs:\n    - {name: m, run: "cat {1}"}\n    - {name: all
 c('custom','my-hook:\n  setup:\n    - run: echo setup\n  jobs:\n    - run: echo {all_files}\n    - {run: "echo {staged_files}"}\n',['run my-hook','validate','dump','install','@ls .git/hooks'],F)
 GC=['install','@git commit -qm one; echo $?; git log --oneline | cat; git status --porcelain']
 Y={
+'date':'pre-commit:\n  jobs:\n    - {run: echo $D, env: {D: 2020-01-02}}\n',
 'anchor':'x: &a\n  run: echo anchored\n  name: n\npre-commit:\n  jobs:\n    - *a\n    - <<: *a\n      name: m\n  commands:\n    k: *a\n',
 'multidoc':'pre-commit:\n  jobs:\n    - run: echo one\n---\npre-commit:\n  jobs:\n    - run: echo two\n',
 'block':'pre-commit:\n  jobs:\n    - run: |\n        echo l1\n        echo l2\n    - run: >\n        echo folded\n        more\n    - run: |-\n        for i in 1 2; do\n          echo $i\n        done\n',
@@ -153,7 +154,7 @@ c('ai','ai:\n  claude: {PostToolUse: fmt, Stop: check}\n  codex: {Stop: check}\n
 def norm(s,d):
     s=s.replace(d,'<D>').replace(os.path.realpath(d),'<D>').replace(BIN['lh'],'<B>').replace(BIN['bh'],'<B>')
     s=re.sub(r'<?(?<![\w.;])(?:\d+\.)?\d+(?:ms|µs|s)\b|(?<=\dm)(?:\d+\.)?\d+(?:ms|µs|s)\b|\(\d[\d.]* seconds?\)|\d+\.\d+ seconds','<T>',s)
-    s=re.sub(r'\b[0-9a-f]{32} \d{10}\b','<SUM>',s); s=re.sub(r'\b2\.3\.3 [0-9a-z]+\b','2.3.3 <C>',s)
+    s=re.sub(r'\b[0-9a-f]{32} \d{10}\b','<SUM>',s); s=re.sub(r'\b2\.3\.3 [0-9a-z][0-9a-z.-]*','2.3.3 <C>',s)
     s=re.sub(r'(<T>(?:\x1b\[m)?) +',r'\1 ',s)
     s='\n'.join(l.rstrip() for l in s.split('\n') if not re.match(r'(\x1b\[[\d;]*m)?│(\x1b\[m)?  ',l))
     s=s.replace('wt-lh','wt').replace('wt-bh','wt')
