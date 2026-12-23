@@ -26,10 +26,18 @@ bloodhook is a port. It holds texts, tables and logic from the projects below,
 all under the same MIT terms:
 
 lefthook (https://github.com/evilmartians/lefthook)
-
+Copyright (c) 2019 Arkweid
 
 doublestar (https://github.com/bmatcuk/doublestar)
 Copyright (c) 2014 Bob Matcuk
 
 mimetype (https://github.com/gabriel-vasile/mimetype)
 Copyright (c) 2018 Gabriel Vasile
+
+The programs also contain compiled code from these, under the same MIT terms:
+
+Blood, its standard library and its yaml, toml and pty packages (https://github.com/anomalyco/blood)
+Copyright (c) 2026 Anomaly
+
+musl, in the Linux program only (https://musl.libc.org)
+Copyright (c) 2005-2020 Rich Felker, et al.
