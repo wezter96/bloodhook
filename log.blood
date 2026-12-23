@@ -2,7 +2,7 @@
 namespace bloodhook
 
 pub const VERSION: str = "2.3.3"
-pub const COMMIT: str = "bloodhook-0.0.1-alpha"
+pub const COMMIT: str = "bloodhook-0.0.2-alpha"
 
 @derive(Copy, Eq, Ord)
 pub enum Level { Error, Warn, Info, Debug }

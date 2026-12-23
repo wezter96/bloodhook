@@ -1,18 +1,19 @@
-                              median ms   min ms   CPU ms     MB
-2 tiny jobs       bloodhook       117.5     74.1     39.1    6.4
-2 tiny jobs       lefthook        297.3    200.8    117.6   15.8
-2 tiny jobs       hk              273.6    145.1     79.4   12.9
-2 tiny jobs       prek            151.3     76.3     64.5   11.8
-6 file jobs       bloodhook       125.0     68.9     51.2    6.7
-6 file jobs       lefthook        344.6    196.0    177.5   17.4
-6 file jobs       hk              341.6    196.1    138.7   15.3
-6 file jobs       prek            208.1    110.7     97.1   13.9
-git commit        bloodhook       241.5    174.7    109.9    7.8
-git commit        lefthook        484.1    312.0    242.1   17.2
-git commit        hk              363.9    251.0    188.3   15.8
-git commit        prek            384.0    247.1    153.9   14.9
-commit, no hooks  bloodhook       103.1     68.0     44.5    7.7
-commit, no hooks  lefthook        100.8     74.6     45.9    7.6
-commit, no hooks  hk              105.4     63.1     44.8    7.6
-commit, no hooks  prek            105.6     68.5     45.4    7.6
-load 155 123 106
+bloodhook 0.0.2, lefthook 2.3.3, hk 2.18.0, prek 0.6.2. 40 rounds in random order. Ryzen 5 5600X, Ubuntu 26.04, almost idle.
+                              median ms   min ms   CPU ms
+2 tiny jobs       bloodhook         3.9      3.7      5.0
+2 tiny jobs       lefthook         11.0     10.5     13.9
+2 tiny jobs       hk                9.9      9.4     17.7
+2 tiny jobs       prek              8.0      7.2     11.5
+6 file jobs       bloodhook         7.7      7.2     23.3
+6 file jobs       lefthook         16.5     15.5     40.8
+6 file jobs       hk               15.5     14.3     45.6
+6 file jobs       prek             14.9     14.2     34.6
+git commit        bloodhook        14.5     14.1     32.1
+git commit        lefthook         25.7     24.8     51.3
+git commit        hk               23.8     22.8     55.5
+git commit        prek             26.4     25.6     46.0
+commit, no hooks  bloodhook         5.8      5.5      8.2
+commit, no hooks  lefthook          5.8      5.5      8.2
+commit, no hooks  hk                5.8      5.5      8.1
+commit, no hooks  prek              5.7      5.4      8.0
+load 2 1 2

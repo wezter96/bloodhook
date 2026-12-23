@@ -1,7 +1,7 @@
 /// A Git hook runner with the features of lefthook 2.3.3.
 Package {
     name: "bloodhook"
-    version: "0.0.1"
+    version: "0.0.2"
     src: "."
     entry: "bloodhook.main"
     ffi: Ffi { symbols: ["signal"] }

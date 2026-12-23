@@ -1,70 +1,70 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 610" width="960" height="610" role="img" aria-labelledby="t d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
 <title id="t">bloodhook compared with lefthook, hk and prek</title>
-<desc id="d">Six jobs on changed files: bloodhook 125, prek 208, hk 342, lefthook 345; A whole git commit: bloodhook 242, prek 384, hk 364, lefthook 484; CPU time for that commit: bloodhook 110, prek 154, hk 188, lefthook 242; Peak memory in that commit: bloodhook 8, prek 15, hk 16, lefthook 17. Lower is better.</desc>
+<desc id="d">Two tiny jobs: bloodhook 3.9, prek 8.0, hk 9.9, lefthook 11.0; Six jobs on changed files: bloodhook 7.7, prek 14.9, hk 15.5, lefthook 16.5; A whole git commit: bloodhook 14.5, prek 26.4, hk 23.8, lefthook 25.7; CPU time for that commit: bloodhook 32.1, prek 46.0, hk 55.5, lefthook 51.3. Lower is better.</desc>
 <rect width="960" height="610" rx="14" fill="#140b0d"/>
 <path d="M48 36c7 11 13 18 13 26a13 13 0 0 1-26 0c0-8 6-15 13-26Z" fill="#dc1f3a"/>
 <text x="76" y="58" font-size="26" font-weight="700" fill="#f6eeee">bloodhook</text>
 <text x="76" y="80" font-size="14" fill="#b3a6a8">Shorter is better. Same jobs, same files, every tool running them in parallel.</text>
-<text x="36" y="124" font-size="17" font-weight="600" fill="#f6eeee">Six jobs on changed files</text>
-<text x="36" y="144" font-size="13" fill="#b3a6a8">milliseconds, 2,000 files</text>
+<text x="36" y="124" font-size="17" font-weight="600" fill="#f6eeee">Two tiny jobs</text>
+<text x="36" y="144" font-size="13" fill="#b3a6a8">milliseconds</text>
 <text x="36" y="178" font-size="14" font-weight="700" fill="#f6eeee">bloodhook</text>
-<path d="M120 162h96.1a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-96.1Z" fill="#dc1f3a"/>
-<text x="228.1" y="178" font-size="14" font-weight="700" fill="#f6eeee">125</text>
+<path d="M120 162h93.9a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-93.9Z" fill="#dc1f3a"/>
+<text x="225.9" y="178" font-size="14" font-weight="700" fill="#f6eeee">3.9</text>
 <text x="36" y="214" font-size="14" font-weight="400" fill="#b3a6a8">prek</text>
-<path d="M120 198h162.7a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-162.7Z" fill="#7d7678"/>
-<text x="294.7" y="214" font-size="14" font-weight="400" fill="#b3a6a8">208</text>
+<path d="M120 198h196.7a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-196.7Z" fill="#7d7678"/>
+<text x="328.7" y="214" font-size="14" font-weight="400" fill="#b3a6a8">8.0</text>
 <text x="36" y="250" font-size="14" font-weight="400" fill="#b3a6a8">hk</text>
-<path d="M120 234h269.6a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-269.6Z" fill="#7d7678"/>
-<text x="401.6" y="250" font-size="14" font-weight="400" fill="#b3a6a8">342</text>
+<path d="M120 234h244.4a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-244.4Z" fill="#7d7678"/>
+<text x="376.4" y="250" font-size="14" font-weight="400" fill="#b3a6a8">9.9</text>
 <text x="36" y="286" font-size="14" font-weight="400" fill="#b3a6a8">lefthook</text>
 <path d="M120 270h272.0a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-272.0Z" fill="#7d7678"/>
-<text x="404.0" y="286" font-size="14" font-weight="400" fill="#b3a6a8">345</text>
+<text x="404.0" y="286" font-size="14" font-weight="400" fill="#b3a6a8">11.0</text>
 <path d="M120.5 156v146" stroke="#33262a"/>
-<text x="516" y="124" font-size="17" font-weight="600" fill="#f6eeee">A whole git commit</text>
+<text x="516" y="124" font-size="17" font-weight="600" fill="#f6eeee">Six jobs on changed files</text>
 <text x="516" y="144" font-size="13" fill="#b3a6a8">milliseconds, 2,000 files</text>
 <text x="516" y="178" font-size="14" font-weight="700" fill="#f6eeee">bloodhook</text>
-<path d="M600 162h133.7a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-133.7Z" fill="#dc1f3a"/>
-<text x="745.7" y="178" font-size="14" font-weight="700" fill="#f6eeee">242</text>
-<text x="516" y="214" font-size="14" font-weight="400" fill="#b3a6a8">hk</text>
-<path d="M600 198h203.5a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-203.5Z" fill="#7d7678"/>
-<text x="815.5" y="214" font-size="14" font-weight="400" fill="#b3a6a8">364</text>
-<text x="516" y="250" font-size="14" font-weight="400" fill="#b3a6a8">prek</text>
-<path d="M600 234h214.9a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-214.9Z" fill="#7d7678"/>
-<text x="826.9" y="250" font-size="14" font-weight="400" fill="#b3a6a8">384</text>
+<path d="M600 162h124.8a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-124.8Z" fill="#dc1f3a"/>
+<text x="736.8" y="178" font-size="14" font-weight="700" fill="#f6eeee">7.7</text>
+<text x="516" y="214" font-size="14" font-weight="400" fill="#b3a6a8">prek</text>
+<path d="M600 198h245.2a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-245.2Z" fill="#7d7678"/>
+<text x="857.2" y="214" font-size="14" font-weight="400" fill="#b3a6a8">14.9</text>
+<text x="516" y="250" font-size="14" font-weight="400" fill="#b3a6a8">hk</text>
+<path d="M600 234h255.3a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-255.3Z" fill="#7d7678"/>
+<text x="867.3" y="250" font-size="14" font-weight="400" fill="#b3a6a8">15.5</text>
 <text x="516" y="286" font-size="14" font-weight="400" fill="#b3a6a8">lefthook</text>
 <path d="M600 270h272.0a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-272.0Z" fill="#7d7678"/>
-<text x="884.0" y="286" font-size="14" font-weight="400" fill="#b3a6a8">484</text>
+<text x="884.0" y="286" font-size="14" font-weight="400" fill="#b3a6a8">16.5</text>
 <path d="M600.5 156v146" stroke="#33262a"/>
-<text x="36" y="350" font-size="17" font-weight="600" fill="#f6eeee">CPU time for that commit</text>
-<text x="36" y="370" font-size="13" fill="#b3a6a8">milliseconds, all cores</text>
+<text x="36" y="350" font-size="17" font-weight="600" fill="#f6eeee">A whole git commit</text>
+<text x="36" y="370" font-size="13" fill="#b3a6a8">milliseconds, 2,000 files</text>
 <text x="36" y="404" font-size="14" font-weight="700" fill="#f6eeee">bloodhook</text>
-<path d="M120 388h121.3a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-121.3Z" fill="#dc1f3a"/>
-<text x="253.3" y="404" font-size="14" font-weight="700" fill="#f6eeee">110</text>
-<text x="36" y="440" font-size="14" font-weight="400" fill="#b3a6a8">prek</text>
-<path d="M120 424h171.4a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-171.4Z" fill="#7d7678"/>
-<text x="303.4" y="440" font-size="14" font-weight="400" fill="#b3a6a8">154</text>
-<text x="36" y="476" font-size="14" font-weight="400" fill="#b3a6a8">hk</text>
-<path d="M120 460h210.7a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-210.7Z" fill="#7d7678"/>
-<text x="342.7" y="476" font-size="14" font-weight="400" fill="#b3a6a8">188</text>
-<text x="36" y="512" font-size="14" font-weight="400" fill="#b3a6a8">lefthook</text>
+<path d="M120 388h147.6a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-147.6Z" fill="#dc1f3a"/>
+<text x="279.6" y="404" font-size="14" font-weight="700" fill="#f6eeee">14.5</text>
+<text x="36" y="440" font-size="14" font-weight="400" fill="#b3a6a8">hk</text>
+<path d="M120 424h244.8a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-244.8Z" fill="#7d7678"/>
+<text x="376.8" y="440" font-size="14" font-weight="400" fill="#b3a6a8">23.8</text>
+<text x="36" y="476" font-size="14" font-weight="400" fill="#b3a6a8">lefthook</text>
+<path d="M120 460h264.7a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-264.7Z" fill="#7d7678"/>
+<text x="396.7" y="476" font-size="14" font-weight="400" fill="#b3a6a8">25.7</text>
+<text x="36" y="512" font-size="14" font-weight="400" fill="#b3a6a8">prek</text>
 <path d="M120 496h272.0a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-272.0Z" fill="#7d7678"/>
-<text x="404.0" y="512" font-size="14" font-weight="400" fill="#b3a6a8">242</text>
+<text x="404.0" y="512" font-size="14" font-weight="400" fill="#b3a6a8">26.4</text>
 <path d="M120.5 382v146" stroke="#33262a"/>
-<text x="516" y="350" font-size="17" font-weight="600" fill="#f6eeee">Peak memory in that commit</text>
-<text x="516" y="370" font-size="13" fill="#b3a6a8">megabytes, largest process</text>
+<text x="516" y="350" font-size="17" font-weight="600" fill="#f6eeee">CPU time for that commit</text>
+<text x="516" y="370" font-size="13" fill="#b3a6a8">milliseconds, all cores</text>
 <text x="516" y="404" font-size="14" font-weight="700" fill="#f6eeee">bloodhook</text>
-<path d="M600 388h121.2a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-121.2Z" fill="#dc1f3a"/>
-<text x="733.2" y="404" font-size="14" font-weight="700" fill="#f6eeee">8</text>
+<path d="M600 388h155.6a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-155.6Z" fill="#dc1f3a"/>
+<text x="767.6" y="404" font-size="14" font-weight="700" fill="#f6eeee">32.1</text>
 <text x="516" y="440" font-size="14" font-weight="400" fill="#b3a6a8">prek</text>
-<path d="M600 424h235.1a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-235.1Z" fill="#7d7678"/>
-<text x="847.1" y="440" font-size="14" font-weight="400" fill="#b3a6a8">15</text>
-<text x="516" y="476" font-size="14" font-weight="400" fill="#b3a6a8">hk</text>
-<path d="M600 460h249.5a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-249.5Z" fill="#7d7678"/>
-<text x="861.5" y="476" font-size="14" font-weight="400" fill="#b3a6a8">16</text>
-<text x="516" y="512" font-size="14" font-weight="400" fill="#b3a6a8">lefthook</text>
+<path d="M600 424h224.8a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-224.8Z" fill="#7d7678"/>
+<text x="836.8" y="440" font-size="14" font-weight="400" fill="#b3a6a8">46.0</text>
+<text x="516" y="476" font-size="14" font-weight="400" fill="#b3a6a8">lefthook</text>
+<path d="M600 460h251.1a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-251.1Z" fill="#7d7678"/>
+<text x="863.1" y="476" font-size="14" font-weight="400" fill="#b3a6a8">51.3</text>
+<text x="516" y="512" font-size="14" font-weight="400" fill="#b3a6a8">hk</text>
 <path d="M600 496h272.0a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-272.0Z" fill="#7d7678"/>
-<text x="884.0" y="512" font-size="14" font-weight="400" fill="#b3a6a8">17</text>
+<text x="884.0" y="512" font-size="14" font-weight="400" fill="#b3a6a8">55.5</text>
 <path d="M600.5 382v146" stroke="#33262a"/>
-<text x="36" y="576" font-size="12.5" fill="#b3a6a8">Medians of 30 rounds in random order on a busy Apple M4 Pro, macOS. Tool overhead only: the jobs are tiny.</text>
-<text x="36" y="594" font-size="12.5" fill="#b3a6a8">bloodhook 0.0.1 alpha, lefthook 2.3.3, hk 2.18.0, prek 0.6.2</text>
+<text x="36" y="576" font-size="12.5" fill="#b3a6a8">Medians of 40 rounds in random order on a quiet Ryzen 5 5600X, Linux. This is the time of the tool: the jobs are tiny.</text>
+<text x="36" y="594" font-size="12.5" fill="#b3a6a8">bloodhook 0.0.2 alpha, lefthook 2.3.3, hk 2.18.0, prek 0.6.2</text>
 </svg>

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Starts the program for this computer. Installed hook files call that program directly.
+f=$0
+while [ -L "$f" ]; do
+  l=$(readlink "$f")
+  case $l in /*) f=$l ;; *) f=${f%/*}/$l ;; esac
+done
+case $(uname -sm) in
+  "Darwin arm64") p=darwin-arm64 ;;
+  "Linux x86_64") p=linux-x64 ;;
+  *) echo "bloodhook has no program for $(uname -sm) yet. It has macOS arm64 and Linux x64." >&2; exit 1 ;;
+esac
+d=$(cd -P "${f%/*}/.." && pwd) || exit 1
+exec "$d/dist/$p/bloodhook" "$@"

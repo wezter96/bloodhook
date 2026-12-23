@@ -5,6 +5,7 @@ usage: python3 tests/bench.py ROUNDS NAME=PATH...    NAME: bloodhook, lefthook, 
 import atexit, json, os, random, shutil, statistics as st, subprocess, sys, tempfile, time
 
 if len(sys.argv) < 3: sys.exit(__doc__)
+MAC = sys.platform == 'darwin'
 ROUNDS = int(sys.argv[1])
 TOOLS = dict(a.split('=', 1) for a in sys.argv[2:])
 WORK = os.path.realpath(tempfile.mkdtemp(prefix='hookbench-'))
@@ -84,10 +85,11 @@ for _ in range(ROUNDS + 1):
         ms = (time.perf_counter() - t) * 1e3
         p.returncode = status
         assert status == 0, (k, status)
-        T[k].append((ms, (u.ru_utime + u.ru_stime) * 1e3, u.ru_maxrss / (1e6 if sys.platform == 'darwin' else 1e3)))
-print(f'{"":18}{"":11}{"median ms":>10}{"min ms":>9}{"CPU ms":>9}{"MB":>7}')
+        T[k].append((ms, (u.ru_utime + u.ru_stime) * 1e3, u.ru_maxrss / 1e6))
+print(f'{"":18}{"":11}{"median ms":>10}{"min ms":>9}{"CPU ms":>9}' + (f'{"MB":>7}' if MAC else ''))
 for n in CASES:
     for t in TOOLS:
         x = T[t, n][1:]  # the first round fills caches
-        print(f'{n:18}{t:11}{st.median(a[0] for a in x):10.1f}{min(a[0] for a in x):9.1f}{st.median(a[1] for a in x):9.1f}{st.median(a[2] for a in x):7.1f}')
+        print(f'{n:18}{t:11}{st.median(a[0] for a in x):10.1f}{min(a[0] for a in x):9.1f}{st.median(a[1] for a in x):9.1f}' + (f'{st.median(a[2] for a in x):7.1f}' if MAC else ''))
+# Linux counts Python's own memory as the child's, so there is no memory figure there.
 print('load', *(round(x) for x in os.getloadavg()))
