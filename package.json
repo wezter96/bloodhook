@@ -1,0 +1,14 @@
+{
+  "name": "bloodhook",
+  "version": "0.0.1",
+  "description": "Alpha: lefthook 2.3.3 rewritten in Blood. Fast Git hooks with the same config.",
+  "keywords": ["git", "hooks", "git-hooks", "pre-commit", "lefthook", "blood"],
+  "homepage": "https://github.com/wezter96/bloodhook#readme",
+  "bugs": "https://github.com/wezter96/bloodhook/issues",
+  "repository": { "type": "git", "url": "git+https://github.com/wezter96/bloodhook.git" },
+  "license": "MIT",
+  "bin": { "bloodhook": "bloodhook" },
+  "files": ["bloodhook"],
+  "os": ["darwin"],
+  "cpu": ["arm64"]
+}

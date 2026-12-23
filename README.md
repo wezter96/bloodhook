@@ -1,11 +1,22 @@
-# bloodhook
+<div align="center">
 
-[lefthook](https://github.com/evilmartians/lefthook), rewritten in [Blood](https://github.com/anomalyco/blood). It reads the same config files and runs the same hooks with less overhead.
+<img src="https://raw.githubusercontent.com/wezter96/bloodhook/main/docs/banner.svg" alt="bloodhook: Git hooks, written in Blood" width="720">
+
+**[lefthook](https://github.com/evilmartians/lefthook), rewritten in [Blood](https://github.com/anomalyco/blood).**
+Same config. Same commands. Less waiting.
+
+[Try it](#try-it) · [Speed](#speed) · [Compatibility](#how-close-is-it-to-lefthook-233) · [Tests](#tests)
+
+</div>
 
 > [!WARNING]
 > **Alpha, version 0.0.1.** Blood itself is early pre-alpha. So far bloodhook has only been built and tested on macOS with Apple silicon. This is an independent project, not made or endorsed by the lefthook or Blood teams.
 
-![Bar charts of bloodhook, lefthook, hk and prek. bloodhook is lowest in run time, commit time, CPU time and memory.](docs/speed.svg)
+## Speed
+
+<div align="center">
+<img src="https://raw.githubusercontent.com/wezter96/bloodhook/main/docs/speed.svg" alt="Bar charts of bloodhook, lefthook, hk and prek. bloodhook is lowest in run time, commit time, CPU time and memory." width="900">
+</div>
 
 | Median of 30 rounds | bloodhook | lefthook | hk | prek |
 |---|---:|---:|---:|---:|
@@ -17,21 +28,22 @@
 
 The same commit with no hooks took about 103 ms.
 
-**Read these with care.** The jobs do almost nothing, so this measures the hook tool and not your linters. If your linter takes five seconds, you still wait five seconds. The computer was busy, so trust the ratios more than the milliseconds. hk can also run fixers that touch the same files at the same time, which saves real time in projects with many fixers. These jobs don't show that, and bloodhook can't do it. The [raw numbers](docs/bench.txt) and the [script](tests/bench.py) are here.
+**Read these with care.** The jobs do almost nothing, so this measures the hook tool and not your linters. If your linter takes five seconds, you still wait five seconds. The computer was very busy, and the lead over lefthook moved between 1.6x and 2.8x from run to run on the six-job test. hk also has per-file locks, so many fixers can safely run side by side and only take turns on files they share. That can save real time in projects with many fixers. These jobs don't show it, and bloodhook doesn't have it. The [raw numbers](docs/bench.txt) and the [script](tests/bench.py) are here.
 
 ## Try it
 
-You need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19.
+On a Mac with Apple silicon, in a project with a `lefthook.yml`:
+
+```sh
+npm install --save-dev bloodhook
+npx bloodhook install
+```
+
+To build it yourself you need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19:
 
 ```sh
 git clone https://github.com/wezter96/bloodhook && cd bloodhook
 blood build -o bloodhook
-```
-
-Then, in a project with a `lefthook.yml`:
-
-```sh
-/path/to/bloodhook install
 ```
 
 The commands, options and `LEFTHOOK_*` variables are lefthook's, so [its documentation](https://lefthook.dev) applies. To go back, run `lefthook install --force`.
@@ -39,8 +51,8 @@ The commands, options and `LEFTHOOK_*` variables are lefthook's, so [its documen
 ## How close is it to lefthook 2.3.3?
 
 - It passes all 67 of lefthook's own end-to-end tests: `tests/suite.sh ./bloodhook`.
-- In 357 side-by-side commands, 317 gave identical output and 14 more only differed in the order of parallel jobs. In 21, both refused the config with the same exit code but different words. The other 5 come from the shell, glob and colour differences below: `tests/compare.py`.
-- In 90 random repos with staged and unstaged changes, both tools left the files and the index in the same state: `tests/fuzz.py`.
+- In 362 side-by-side commands, 331 gave the same output, 13 of them with parallel jobs in another order. In 21, both failed with the same exit code but different words. The other 10 come from the date, shell, glob and colour differences below: `tests/compare.py`.
+- In 90 random repos with staged, unstaged and partly staged changes, both tools left the files and the index in the same state: `tests/fuzz.py`.
 
 What differs:
 
@@ -48,8 +60,12 @@ What differs:
 - Telemetry is sent with `curl`. Without `curl`, nothing is sent.
 - `file_types` knows fewer old Office formats.
 - Jobs start with `/bin/sh`, not the first `sh` on `PATH`.
-- `?` in a glob also matches letters such as `ü`, and `NO_COLOR` removes all colour.
-- `version` prints `2.3.3`, the lefthook version it follows, so `min_version` keeps working. `version --full` adds bloodhook's own.
+- `?` in a glob also matches letters such as `ü`. Against the two Go glob libraries, 3 and 17 of 60,000 random patterns gave another answer. `NO_COLOR` removes all colour.
+- A bare date in `env`, such as `D: 2020-01-02`, is text here. lefthook refuses the config.
+- `interactive` jobs can read what you type. In our terminal test, lefthook's got an empty line.
+- Files that a `stage_fixed` job didn't change aren't added again. After fetching `remotes`, unnamed local jobs aren't doubled.
+- The hook files call bloodhook by its path before looking for `lefthook`.
+- `version` prints `2.3.3`, the lefthook version it follows, so `min_version` keeps working. The run header and telemetry say `lefthook` too. `version --full` adds bloodhook's own.
 
 ## Why is it faster?
 

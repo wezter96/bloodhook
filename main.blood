@@ -12,6 +12,9 @@ priv fn hangup_counts() -> bool needs { CSignal } {
     was != IGNORED
 }
 
+/// Jobs start with a working Ctrl-C, also when whoever started us ignored it.
+priv fn hear_interrupts() needs { CSignal } { let _ = CSignal.signal(2, 0); let _ = CSignal.signal(3, 0) }
+
 /// Ends the program: with an error text, or with only a code.
 priv struct Stop { code: u8, message: str }
 
@@ -146,6 +149,7 @@ priv fn run_command(mut log: Log, repo: Repo, a: Args) needs {
     let signals: Vec<std.sys.Signal> = [.Int, .Term, .Usr1]
     if hangup_counts() { signals.push(.Hup) }
     let flag: std.sync.Atomic<u32> = std.sync.Atomic.new(0)
+    hear_interrupts()
     let watch: std.sys.SignalWatcher = try { std.sys.Signals.open(signals)? } catch { e => fail stop("cannot listen for signals: ${e.kind}") }
     let from: i64 = std.sys.Clock.wall().ns
     let start: u64 = std.sys.Clock.now()
