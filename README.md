@@ -32,6 +32,8 @@ The same commit with no hooks took about 103 ms.
 
 ## Try it
 
+The npm package is on its way. Until it is there, build it yourself as shown below.
+
 On a Mac with Apple silicon, in a project with a `lefthook.yml`:
 
 ```sh
