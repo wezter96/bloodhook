@@ -5,8 +5,8 @@
 <rect width="960" height="300" fill="#140b0d"/>
 <path fill="#dc1f3a" d="M0 0H960V26C940 26 938 30 936 44V92a11 11 0 0 1-22 0V50C913 34 902 28 886 28 868 28 862 34 861 46V60a9 9 0 0 1-18 0V44C842 32 830 26 812 26H700C684 26 678 32 677 42V50a8 8 0 0 1-16 0V42C660 32 652 26 636 26H330C314 26 306 32 305 42V54a8 8 0 0 1-16 0V42C288 32 280 26 264 26H170C150 26 142 34 141 48V74a10 10 0 0 1-20 0V46C120 34 112 28 98 28 82 28 74 34 73 50V118a12 12 0 0 1-24 0V48C48 32 40 26 24 26H0Z"/>
 <path fill="#dc1f3a" d="M925 128c5 8 9 13 9 19a9 9 0 0 1-18 0c0-6 4-11 9-19Z"/>
-<g fill="none" stroke="#dc1f3a" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"><path d="M236 122V186a32 32 0 0 1-64 0V174"/><path d="M158 188 172 170 188 186"/></g>
-<circle cx="236" cy="108" r="13" fill="none" stroke="#dc1f3a" stroke-width="10"/>
+<g fill="none" stroke="#dc1f3a" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"><path d="M236 138V186a32 32 0 0 1-64 0V174"/><path d="M158 188 172 170 188 186"/></g>
+<path fill="#dc1f3a" fill-rule="evenodd" d="M236 62C246 82 262 97 262 115A26 26 0 0 1 210 115C210 97 226 82 236 62ZM236 104A11 11 0 1 0 236 126 11 11 0 1 0 236 104Z"/>
 <text x="290" y="184" font-size="92" font-weight="800" letter-spacing="-3" fill="#f6eeee">bloodhook</text>
 <text x="295" y="228" font-size="25" fill="#b3a6a8">Git hooks, written in Blood</text>
 </g></svg>
