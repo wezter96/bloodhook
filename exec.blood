@@ -1,0 +1,249 @@
+/// Runs the commands of one job.
+namespace bloodhook
+
+/// Set once the user interrupts the run.
+pub const STOP: u32 = 1
+
+const SLICE: u64 = 50000000
+
+/// Words that only mean something inside a shell.
+priv const SHELL_WORDS: [str; 66] = [
+    "alias", "bg", "bind", "break", "builtin", "caller", "case", "cd", "command", "compgen", "complete", "continue", "coproc", "declare", "dirs",
+    "disown", "do", "done", "echo", "elif", "else", "enable", "esac", "eval", "exec", "exit", "export", "false", "fc", "fg", "fi", "for", "function",
+    "getopts", "hash", "help", "history", "if", "in", "jobs", "kill", "let", "local", "logout", "popd", "printf", "pushd", "pwd", "read", "readonly",
+    "return", "select", "set", "shift", "shopt", "source", "suspend", "test", "then", "time", "times", "trap", "type", "true", "typeset", "until",
+]
+priv const SHELL_WORDS_MORE: [str; 8] = ["ulimit", "umask", "unalias", "unset", "wait", "while", "mapfile", "readarray"]
+
+/// The words of a command that means the same without a shell, or nothing when only a shell can run it.
+pub fn simple_words(s: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let word: Vec<u8> = []
+    let open: bool = false
+    let i: u64 = 0
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == ' ' || c == '\t' {
+            if open { out.push(try { word.to_str()? } catch { _ => return .None }); word.clear(); open = false }
+            i += 1
+            continue
+        }
+        open = true
+        if c == '\'' || c == '"' {
+            i += 1
+            while i < s.len() && s.byte(i) != c {
+                let q: u8 = s.byte(i)
+                if c == '"' && (q == '$' || q == '`' || q == '\\' || q == '!') { return .None }
+                word.push(q)
+                i += 1
+            }
+            if i >= s.len() { return .None }
+            i += 1
+            continue
+        }
+        let safe: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == ',' || c == '+' || c == '@' || c == '%' || c >= 128 || (c == '=' && out.len() > 0)
+        if !safe { return .None }
+        word.push(c)
+        i += 1
+    }
+    if open { out.push(try { word.to_str()? } catch { _ => return .None }) }
+    if out.len() == 0 { return .None }
+    for w in SHELL_WORDS { if w == out[0] { return .None } }
+    for w in SHELL_WORDS_MORE { if w == out[0] { return .None } }
+    if out[0] == "" || out[0] == "." || out[0] == ":" { return .None }
+    .Some(out)
+}
+
+/// `$NAME` and `${NAME}` replaced from our environment, as Go's os.ExpandEnv does.
+pub fn expand(log: Log, s: str) -> str {
+    if !std.text.contains(s, "$$") { return s.clone() }
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '$' || i + 1 >= s.len() {
+            let n: u64 = i + 1
+            while n < s.len() && s.byte(n) != '$' { n += 1 }
+            out.push(s[i..n])
+            i = n
+            continue
+        }
+        if s.byte(i + 1) == '{' {
+            let n: u64 = i + 2
+            while n < s.len() && s.byte(n) != '}' { n += 1 }
+            if n >= s.len() { i += 2; continue }
+            out.push(log.env(s[i + 2..n].clone()))
+            i = n + 1
+            continue
+        }
+        let n: u64 = i + 1
+        while n < s.len() && ((s.byte(n) >= 'a' && s.byte(n) <= 'z') || (s.byte(n) >= 'A' && s.byte(n) <= 'Z') || (s.byte(n) >= '0' && s.byte(n) <= '9') || s.byte(n) == '_') { n += 1 }
+        if n == i + 1 { out.push("$$"); i += 1; continue }
+        out.push(log.env(s[i + 1..n].clone()))
+        i = n
+    }
+    out
+}
+
+pub struct Task {
+    pub commands: Vec<str>
+    pub dir: str
+    pub env: Vec<(str, str)> = []
+    pub interactive: bool = false
+    pub use_stdin: bool = false
+    /// Zero for no limit.
+    pub timeout: i64 = 0
+    /// Print output as it comes.
+    pub live: bool = false
+    /// Drop the output.
+    pub mute: bool = false
+}
+
+/// How a job ended: no error text means well.
+pub struct Ended { pub error: str = "", pub late: bool = false, pub out: std.bytes.Bytes }
+
+priv struct Sink { indent: Indent, out: std.bytes.Bytes, live: bool, mute: bool }
+
+priv fn Sink.take(mut k: Sink, log: Log, mut chunk: std.bytes.Bytes) needs { std.sys.Stdio } {
+    if !k.mute {
+        if k.live {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            k.indent.add(chunk.view_of(), mut b)
+            log.raw(std.text.from_utf8_lossy(b.view_of()))
+        } else { k.indent.add(chunk.view_of(), mut k.out) }
+    }
+    chunk.clear()
+}
+
+/// The file a command name stands for. `sh` would find the same one.
+priv fn program_of(log: Log, name: str, dir: str) -> Option<str> needs { std.sys.Fs } {
+    if std.text.contains(name, "/") { return .Some(if is_abs(name) { name.clone() } else { join(dir, name) }) }
+    log.which(name)
+}
+
+/// Reads a child to its end, unless the time runs out or the user stops the run.
+priv fn pump(log: Log, move c: std.sys.IoChild, input: Option<std.bytes.Bytes>, until: u64, stop: std.sync.Atomic<u32>, mut sink: Sink) -> (str, bool)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Stdio }
+{
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    if input is .Some(data) {
+        // A command that never reads its input is fine.
+        try { c.write_all(data.view_of())? } catch { _ => {} }
+        c.close_stdin()
+    }
+    let open: bool = true
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        let late: bool = until > 0 && now >= until
+        if late || stop.load(.Acquire) == STOP { c.abort(); return ("signal: killed", late) }
+        let slice: u64 = if until > 0 && until - now < SLICE { until - now } else { SLICE }
+        if open {
+            let n: Option<u64> = try { .Some(c.read_stdout_within(mut buf, slice)?) } catch { e => if e.kind is .TimedOut { .None } else { .Some(0) } }
+            if n is .Some(got) { if got == 0 { open = false } else { sink.take(log, mut buf) } }
+        } else {
+            let gone: Option<std.sys.Exit> = try { c.wait_within(slice)? } catch { _ => .None }
+            if gone is .Some(e) {
+                let _ = try { c.close_exit()? } catch { _ => e }
+                return (if e == (std.sys.Exit.Code { code: 0 }) { "" } else { exit_text(e) }, false)
+            }
+        }
+    }
+}
+
+/// The same on a terminal of its own, so that programs keep their colours.
+priv fn on_terminal(log: Log, t: Task, command: str, until: u64, stop: std.sync.Atomic<u32>, mut sink: Sink) -> (str, bool)
+    needs { std.sys.Clock, std.sys.Stdio, std.os.Libc, pty.PtySys }
+{
+    let size: pty.WinSize = try { let w: std.sys.Winsize = std.os.term_winsize(1)?; pty.WinSize { rows: w.rows, cols: w.cols, xpixel: w.x_pixels, ypixel: w.y_pixels } } catch { _ => pty.WinSize { rows: 24, cols: 80 } }
+    let options: pty.SpawnOptions = pty.SpawnOptions { cwd: t.dir.clone(), env: .Overlay(t.env.clone()), size: size }
+    let args: Vec<str> = ["-c", command.clone()]
+    let started: std.Result<pty.Pty, str> = try { .Ok(pty.Pty.spawn("/bin/sh", args.view_of(), options)?) } catch { e => .Err("start command with PTY: ${e.kind}") }
+    match move started {
+        .Err(e) => (e, false),
+        .Ok(p) => {
+            let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+            loop {
+                let late: bool = until > 0 && std.sys.Clock.now() >= until
+                if late || stop.load(.Acquire) == STOP { let _ = p.kill_and_close(); return ("signal: killed", late) }
+                let n: Option<u64> = try { .Some(p.read_within(mut buf, std.time.millis(20))?) } catch { e => if e.kind is .TimedOut { .None } else { .Some(0) } }
+                if n is .Some(got) { if got == 0 { break } else { sink.take(log, mut buf) } }
+            }
+            match p.close() {
+                .Exited(code) => (if code == 0 { "" } else { "exit status ${code}" }, false),
+                .Signaled(n) => (exit_text(std.sys.Exit.Signal { number: n.to_u8() }), false),
+                .Unknown => ("exit status unknown", false),
+            }
+        },
+    }
+}
+
+/// One command. Answers its error text, and whether the time ran out.
+priv fn one(log: Log, t: Task, command: str, child: Option<Vec<str>>, input: std.bytes.Bytes, until: u64, stop: std.sync.Atomic<u32>, mut sink: Sink) -> (str, bool)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, pty.PtySys }
+{
+    if log.level >= .Debug { log.say(.Debug, ["[lefthook] run: ", command.clone()]) }
+    if stop.load(.Acquire) == STOP { return ("context canceled", false) }
+    if log.tty && !t.interactive && !t.use_stdin { return on_terminal(log, t, command, until, stop, mut sink) }
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    cmd.args = ["-c", command.clone()]
+    cmd.cwd = t.dir.clone()
+    cmd.env = child.clone()
+    let direct: bool = false
+    if !t.interactive && !t.env.any({ e => e.0 == "PATH" }) && !log.shell_functions {
+        if simple_words(command) is .Some(words) {
+            if program_of(log, words[0], t.dir) is .Some(path) {
+                cmd.program = path.clone()
+                cmd.args = words[1..words.len()].to_vec()
+                direct = true
+            }
+        }
+    }
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: if t.use_stdin { .Pipe } else if t.interactive { .Inherit } else { .Null },
+        stdout: .Capture,
+        stderr: if t.interactive || t.use_stdin { .Inherit } else { .MergeStdout },
+        own_group: !(t.interactive || t.use_stdin),
+        reset_sigpipe: true,
+    }
+    if t.interactive && !std.sys.Stdio.is_tty(0) {
+        let ok: bool = try { std.sys.Fs.close(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.Read)?)?; true } catch { _ => false }
+        if ok { options.stdin = .Null; cmd.args = ["-c", "exec </dev/tty\n${command}"] } else { log.error("Couldn't enable TTY input: open /dev/tty: device not configured\n"); if !t.use_stdin { options.stdin = .Null } }
+    }
+    cmd.stdout = options.stdout.clone()
+    cmd.stderr = options.stderr.clone()
+    let feed: Option<std.bytes.Bytes> = if t.use_stdin { .Some(input.clone()) } else { .None }
+    if direct {
+        // Such as a script without `#!`: the shell below knows what to do with it.
+        let started: std.Result<std.sys.IoChild, str> = try { .Ok(std.sys.spawn_io(cmd, options)?) } catch { _ => .Err("") }
+        match move started {
+            .Ok(c) => return pump(log, move c, feed, until, stop, mut sink),
+            .Err(_) => { cmd.program = "/bin/sh"; cmd.args = ["-c", command.clone()] },
+        }
+    }
+    let started: std.Result<std.sys.IoChild, str> = try { .Ok(std.sys.spawn_io(cmd, options)?) } catch { e => .Err("fork/exec /bin/sh: ${e.kind}") }
+    match move started {
+        .Ok(c) => pump(log, move c, feed, until, stop, mut sink),
+        .Err(e) => (e, false),
+    }
+}
+
+/// Runs the commands of a job one after the other, up to the first that fails.
+pub fn execute(log: Log, t: Task, input: std.bytes.Bytes, stop: std.sync.Atomic<u32>) -> Ended
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, pty.PtySys }
+{
+    let until: u64 = if t.timeout > 0 { std.sys.Clock.now() + t.timeout.to_u64() } else { 0 }
+    let more: Vec<(str, str)> = [(e.0.clone(), expand(log, e.1)) for e in t.env]
+    if log.no_colors { more = mix_env(more, [("NO_COLOR", "true")]) }
+    else if log.forced && !more.any({ e => e.0 == "CLICOLOR_FORCE" }) && !log.has_env("CLICOLOR_FORCE") { more.push(("CLICOLOR_FORCE", "1")) }
+    let own: Task = t.clone()
+    // A shell sets this to the folder it runs in; without one that is up to us.
+    own.env = if more.any({ e => e.0 == "PWD" }) { move more } else { mix_env(more, [("PWD", t.dir.clone())]) }
+    let child: Option<Vec<str>> = .Some(log.child_env(own.env, []))
+    let sink: Sink = Sink { indent: Indent {}, out: std.bytes.Bytes.new(), live: t.live, mute: t.mute }
+    let end: Ended = Ended { out: std.bytes.Bytes.new() }
+    for command in t.commands {
+        let (error, late): (str, bool) = one(log, own, command, child, input, until, stop, mut sink)
+        if error != "" { end.error = move error; end.late = late; break }
+    }
+    end.out = move sink.out
+    end
+}

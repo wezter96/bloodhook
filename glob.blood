@@ -1,0 +1,203 @@
+/// Paths and the three glob dialects lefthook uses.
+namespace bloodhook
+
+@derive(Copy, Eq)
+pub enum Dialect {
+    /// gobwas/glob without separators: `*` also matches `/`.
+    Loose,
+    /// bmatcuk/doublestar: `*` stops at `/`, `**` does not.
+    Doublestar,
+    /// Go's filepath.Match: no `**` and no braces.
+    Path,
+}
+
+/// The path without `.`, `..` and double slashes, as Go's filepath.Clean gives it.
+pub fn clean(path: str) -> str {
+    let rooted: bool = std.text.starts_with(path, "/")
+    let out: Vec<str> = []
+    for part in std.text.split(path, "/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if out.len() > 0 && out[out.len() - 1] != ".." { let _ = out.try_pop(); continue }
+            if rooted { continue }
+        }
+        out.push(part.clone())
+    }
+    let body: str = std.text.join(out, "/")
+    if rooted { "/${body}" } else if body == "" { "." } else { body }
+}
+
+pub fn join(a: str, b: str) -> str {
+    if a == "" && b == "" { "" } else if a == "" { clean(b) } else { clean("${a}/${b}") }
+}
+
+pub fn is_abs(path: str) -> bool { std.text.starts_with(path, "/") }
+
+pub fn base_name(path: str) -> str {
+    let p: str = clean(path)
+    if p == "/" { return p }
+    try { std.text.rsplit_once(p, "/")?.after.clone() } catch { _ => p }
+}
+
+pub fn dir_name(path: str) -> str {
+    let p: str = clean(path)
+    try { let d: str = std.text.rsplit_once(p, "/")?.before.clone(); if d == "" { "/" } else { d } } catch { _ => "." }
+}
+
+/// `.yml` for `a/b.yml`, or nothing.
+pub fn ext_of(path: str) -> str {
+    let i: u64 = path.len()
+    while i > 0 && path.byte(i - 1) != '/' {
+        i -= 1
+        if path.byte(i) == '.' { return path[i..path.len()].clone() }
+    }
+    ""
+}
+
+pub fn has_magic(p: str) -> bool {
+    for i in 0..p.len() { let c: u8 = p.byte(i); if c == '*' || c == '?' || c == '[' || c == '\\' { return true } }
+    false
+}
+
+/// Length of the character that starts at `i`.
+priv fn width(s: str, i: u64) -> u64 {
+    let n: u64 = std.text.scalar_len(s.byte(i))
+    if n == 0 { 1 } else if i + n > s.len() { s.len() - i } else { n }
+}
+
+priv fn rune(s: str, i: u64) -> u32 { std.text.decode_char(s, i).c }
+
+/// End of the brace group that opens at `p[i]`, and where its choices start.
+priv fn choices(p: str, i: u64) -> Option<(u64, Vec<u64>)> {
+    let depth: u64 = 0
+    let starts: Vec<u64> = [i + 1]
+    let k: u64 = i
+    while k < p.len() {
+        match p.byte(k) {
+            '\\' => k += 1,
+            '{' => depth += 1,
+            '}' => { depth -= 1; if depth == 0 { return .Some((k, starts)) } },
+            ',' => if depth == 1 { starts.push(k + 1) },
+            _ => {},
+        }
+        k += 1
+    }
+    .None
+}
+
+/// Whether the class that opens at `p[i]` holds the character, and where the class ends.
+priv fn in_class(p: str, i: u64, want: u32) -> Option<(bool, u64)> {
+    let k: u64 = i + 1
+    if k >= p.len() { return .None }
+    let not: bool = p.byte(k) == '!' || p.byte(k) == '^'
+    if not { k += 1 }
+    let hit: bool = false
+    let first: bool = true
+    while k < p.len() && (first || p.byte(k) != ']') {
+        first = false
+        if p.byte(k) == '\\' && k + 1 < p.len() { k += 1 }
+        let lo: u32 = rune(p, k)
+        k += width(p, k)
+        let hi: u32 = lo
+        if k + 1 < p.len() && p.byte(k) == '-' && p.byte(k + 1) != ']' {
+            k += 1
+            if p.byte(k) == '\\' && k + 1 < p.len() { k += 1 }
+            hi = rune(p, k)
+            k += width(p, k)
+        }
+        if want >= lo && want <= hi { hit = true }
+    }
+    if k >= p.len() { return .None }
+    .Some((hit != not, k + 1))
+}
+
+/// What doublestar lets stand after the end of a path: `a/**` also matches `a`.
+priv fn matches_nothing(p: str) -> bool {
+    match p {
+        "" | "*" | "**" | "/**" | "**/" | "/**/" => return true,
+        _ => {},
+    }
+    if p.byte(0) != '{' { return false }
+    let .Some((end, starts)) = choices(p, 0) else { return false }
+    for n in 0..starts.len() {
+        let to: u64 = if n + 1 < starts.len() { starts[n + 1] - 1 } else { end }
+        if matches_nothing("${p[starts[n]..to]}${p[end + 1..p.len()]}") { return true }
+    }
+    false
+}
+
+/// Matches `p[i..]` against `s[j..]`.
+priv fn go(p: str, i0: u64, s: str, j0: u64, d: Dialect) -> bool {
+    let i: u64 = i0
+    let j: u64 = j0
+    while i < p.len() {
+        if d == .Doublestar && j >= s.len() { return matches_nothing(p[i..p.len()].clone()) }
+        let c: u8 = p.byte(i)
+        if c == '*' {
+            let k: u64 = i
+            while k < p.len() && p.byte(k) == '*' { k += 1 }
+            let deep: bool = d == .Loose || (d == .Doublestar && k - i == 2 && (i == 0 || p.byte(i - 1) == '/') && (k == p.len() || p.byte(k) == '/'))
+            if deep && d == .Doublestar {
+                if k == p.len() { return true }
+                // `**/x` also matches `x` itself.
+                if go(p, k + 1, s, j, d) { return true }
+                for at in j..s.len() { if s.byte(at) == '/' && go(p, k + 1, s, at + 1, d) { return true } }
+                return false
+            }
+            if deep && k == p.len() { return true }
+            let at: u64 = j
+            loop {
+                if go(p, k, s, at, d) { return true }
+                if at >= s.len() || (!deep && s.byte(at) == '/') { return false }
+                at += 1
+            }
+        }
+        if c == '{' && d != .Path {
+            let .Some((end, starts)) = choices(p, i) else { return false }
+            let tail: str = p[end + 1..p.len()].clone()
+            for n in 0..starts.len() {
+                let to: u64 = if n + 1 < starts.len() { starts[n + 1] - 1 } else { end }
+                // What stands before the group stays: `**` looks back at it.
+                if go("${p[0..i]}${p[starts[n]..to]}${tail}", i, s, j, d) { return true }
+            }
+            return false
+        }
+        if j >= s.len() { return false }
+        if c == '?' {
+            if d != .Loose && s.byte(j) == '/' { return false }
+            j += width(s, j)
+            i += 1
+        } else if c == '[' {
+            if d == .Path && s.byte(j) == '/' { return false }
+            let .Some((hit, after)) = in_class(p, i, rune(s, j)) else { return false }
+            if !hit { return false }
+            j += width(s, j)
+            i = after
+        } else {
+            if c == '\\' && i + 1 < p.len() { i += 1 }
+            if p.byte(i) != s.byte(j) { return false }
+            i += 1
+            j += 1
+        }
+    }
+    j == s.len()
+}
+
+pub fn glob_match(pattern: str, path: str, d: Dialect) -> bool { go(pattern, 0, path, 0, d) }
+
+/// Existing paths for a pattern, sorted, as Go's filepath.Glob finds them.
+pub fn glob_files(pattern: str) -> Vec<str> needs { std.sys.Fs } {
+    if !has_magic(pattern) { return if present(pattern) { [pattern.clone()] } else { [] } }
+    let dir: str = dir_name(pattern)
+    let name: str = base_name(pattern)
+    let out: Vec<str> = []
+    let dirs: Vec<str> = if has_magic(dir) { glob_files(dir) } else { [dir.clone()] }
+    for d in dirs {
+        let names: Vec<str> = try { [e.name.clone() for e in std.sys.Fs.list(d)?] } catch { _ => [] }
+        names.sort()
+        for n in names { if glob_match(name, n, .Path) { out.push(join(d, n)) } }
+    }
+    out
+}
+
+pub fn present(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }

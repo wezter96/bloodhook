@@ -1,0 +1,708 @@
+/// The kind of a file by its first bytes, for `file_types: text/x-python` and the like.
+///
+/// Follows github.com/gabriel-vasile/mimetype 1.4.16 (MIT), which lefthook uses.
+/// shortcut: Office files from before 2007 are told apart by class id only, and MP3 needs its tag or first frame at the start.
+namespace bloodhook
+
+/// Every type lefthook knows, each with its other names.
+priv const TYPES: [str; 201] = [
+    "application/octet-stream",
+    "application/x-xz",
+    "application/gzip application/x-gzip application/x-gunzip application/gzipped application/gzip-compressed application/x-gzip-compressed gzip/document",
+    "application/x-7z-compressed",
+    "application/zip application/x-zip application/x-zip-compressed",
+    "application/x-tar",
+    "application/x-xar",
+    "application/x-bzip2",
+    "application/pdf application/x-pdf",
+    "application/vnd.fdf",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-visio.drawing.main+xml",
+    "application/epub+zip",
+    "application/java-archive application/jar application/jar-archive application/x-java-archive",
+    "application/vnd.android.package-archive",
+    "application/x-ole-storage",
+    "application/x-ms-installer application/x-windows-installer application/x-msi",
+    "application/msword application/vnd.ms-word",
+    "application/vnd.ms-powerpoint application/mspowerpoint",
+    "application/vnd.ms-publisher",
+    "application/vnd.ms-excel application/msexcel",
+    "application/vnd.ms-outlook",
+    "application/postscript",
+    "application/fits image/fits",
+    "application/ogg application/x-ogg",
+    "audio/ogg",
+    "video/ogg",
+    "text/plain",
+    "text/xml application/xml",
+    "application/xhtml+xml",
+    "application/json",
+    "text/csv",
+    "text/tab-separated-values",
+    "application/geo+json",
+    "application/x-ndjson",
+    "application/vnd.cyclonedx+json",
+    "text/html",
+    "text/x-php",
+    "text/rtf application/rtf",
+    "text/javascript application/x-javascript application/javascript",
+    "application/x-subrip application/x-srt text/x-srt",
+    "text/vtt",
+    "text/x-lua",
+    "text/x-perl",
+    "text/x-python text/x-script.python application/x-python",
+    "application/x-bytecode.python",
+    "text/x-ruby application/x-ruby",
+    "text/x-shellscript text/x-sh application/x-shellscript application/x-sh",
+    "text/x-tcl application/x-tcl",
+    "text/vcard",
+    "text/calendar",
+    "image/svg+xml",
+    "application/rss+xml text/rss",
+    "application/owl+xml",
+    "application/atom+xml",
+    "model/x3d+xml",
+    "application/vnd.google-earth.kml+xml",
+    "application/vnd.google-earth.kmz",
+    "application/x-xliff+xml",
+    "model/vnd.collada+xml",
+    "application/gml+xml",
+    "application/gpx+xml",
+    "application/vnd.garmin.tcx+xml",
+    "application/x-amf",
+    "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+    "application/vnd.cyclonedx+xml",
+    "image/png",
+    "image/apng image/vnd.mozilla.apng",
+    "image/jpeg",
+    "image/jxl",
+    "image/jp2",
+    "image/jpx",
+    "image/jpm video/jpm",
+    "image/jxs",
+    "image/x-xpixmap",
+    "image/bpg",
+    "image/gif",
+    "image/webp",
+    "image/tiff",
+    "image/bmp image/x-bmp image/x-ms-bmp",
+    "application/vnd.lotus-1-2-3",
+    "image/x-icon",
+    "image/x-icns",
+    "image/vnd.adobe.photoshop image/x-psd application/photoshop",
+    "image/heic",
+    "image/heic-sequence",
+    "image/heif",
+    "image/heif-sequence",
+    "image/vnd.radiance",
+    "image/avif",
+    "audio/mpeg audio/x-mpeg audio/mp3",
+    "audio/flac",
+    "audio/midi audio/mid audio/sp-midi audio/x-mid audio/x-midi",
+    "audio/ape",
+    "audio/musepack",
+    "audio/wav audio/x-wav audio/vnd.wave audio/wave",
+    "audio/aiff audio/x-aiff",
+    "audio/basic",
+    "audio/amr audio/amr-nb",
+    "audio/aac",
+    "audio/x-unknown",
+    "audio/mp4 audio/x-mp4a",
+    "audio/x-m4a",
+    "application/vnd.apple.mpegurl audio/mpegurl application/x-mpegurl",
+    "video/x-m4v",
+    "video/mj2",
+    "video/vnd.dvb.file",
+    "video/mp4",
+    "video/webm audio/webm",
+    "video/mpeg",
+    "video/quicktime",
+    "video/3gpp video/3gp audio/3gpp",
+    "video/3gpp2 video/3g2 audio/3gpp2",
+    "video/x-msvideo video/avi video/msvideo",
+    "video/x-flv",
+    "video/matroska video/x-matroska",
+    "video/x-ms-asf video/asf video/x-ms-wmv",
+    "application/vnd.rn-realmedia-vbr",
+    "application/x-java-applet",
+    "application/x-shockwave-flash",
+    "application/x-chrome-extension",
+    "font/ttf font/sfnt application/x-font-ttf application/font-sfnt",
+    "font/woff",
+    "font/woff2",
+    "font/otf",
+    "font/collection",
+    "application/vnd.ms-fontobject",
+    "application/wasm",
+    "application/vnd.shp",
+    "application/vnd.shx",
+    "application/x-dbf",
+    "application/vnd.microsoft.portable-executable",
+    "application/x-elf",
+    "application/x-object",
+    "application/x-executable",
+    "application/x-sharedlib",
+    "application/x-coredump",
+    "application/x-archive application/x-unix-archive",
+    "application/vnd.debian.binary-package",
+    "application/x-rpm",
+    "application/dicom",
+    "application/vnd.oasis.opendocument.text application/x-vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.text-template application/x-vnd.oasis.opendocument.text-template",
+    "application/vnd.oasis.opendocument.spreadsheet application/x-vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.oasis.opendocument.spreadsheet-template application/x-vnd.oasis.opendocument.spreadsheet-template",
+    "application/vnd.oasis.opendocument.presentation application/x-vnd.oasis.opendocument.presentation",
+    "application/vnd.oasis.opendocument.presentation-template application/x-vnd.oasis.opendocument.presentation-template",
+    "application/vnd.oasis.opendocument.graphics application/x-vnd.oasis.opendocument.graphics",
+    "application/vnd.oasis.opendocument.graphics-template application/x-vnd.oasis.opendocument.graphics-template",
+    "application/vnd.oasis.opendocument.formula application/x-vnd.oasis.opendocument.formula",
+    "application/vnd.oasis.opendocument.chart application/x-vnd.oasis.opendocument.chart",
+    "application/vnd.sun.xml.calc",
+    "application/vnd.rar application/x-rar-compressed application/x-rar",
+    "image/vnd.djvu",
+    "application/x-mobipocket-ebook",
+    "application/x-ms-reader",
+    "application/vnd.sqlite3 application/x-sqlite3",
+    "image/vnd.dwg image/x-dwg application/acad application/x-acad application/autocad_dwg application/dwg application/x-dwg application/x-autocad drawing/dwg",
+    "application/warc",
+    "application/vnd.nintendo.snes.rom",
+    "application/x-ms-shortcut",
+    "application/x-mach-binary",
+    "audio/qcelp",
+    "application/marc",
+    "application/x-msaccess",
+    "application/zstd",
+    "application/vnd.ms-cab-compressed",
+    "application/x-installshield",
+    "application/lzip application/x-lzip",
+    "application/x-bittorrent",
+    "application/x-cpio",
+    "application/tzif",
+    "application/pkcs7-signature",
+    "image/x-xcf",
+    "image/x-gimp-pat",
+    "image/x-gimp-gbr",
+    "application/vnd.adobe.xfdf",
+    "model/gltf-binary",
+    "model/gltf+json",
+    "image/jxr image/vnd.ms-photo",
+    "application/vnd.apache.parquet application/x-parquet",
+    "image/x-portable-bitmap",
+    "image/x-portable-graymap",
+    "image/x-portable-pixmap",
+    "image/x-portable-arbitrarymap",
+    "application/cbor",
+    "application/onenote",
+    "application/vnd.ms-htmlhelp",
+    "application/vnd.wordperfect",
+    "image/vnd.dxf",
+    "message/rfc822",
+    "application/grib",
+    "application/zlib",
+    "application/x-os2-inf",
+    "application/x-os2-hlp",
+    "application/vnd.framemaker",
+    "application/bufr",
+    "text/vnd.familysearch.gedcom",
+    "application/vnd.tcpdump.pcap",
+]
+
+pub fn bare_mime(t: str) -> str { std.text.lower(std.text.trim(std.text.split(t, ";")[0])) }
+
+pub fn known_mime(t: str) -> bool { if !std.text.contains(t, "/") { return false }; for line in TYPES { if std.text.split(line, " ").contains(t) { return true } }; false }
+
+/// All names of the type that `b`, the first 3072 bytes of a file, looks like.
+pub fn mime_names(b: [u8]) -> Vec<str> {
+    let name: str = detect(b)
+    for line in TYPES { let l: Vec<str> = std.text.split(line, " "); if l[0] == name { return l } }
+    [name]
+}
+
+/// How much of a file is looked at.
+pub const HEAD: u64 = 3072
+
+// ---- small tools ----
+
+priv fn one_of(list: Vec<str>, s: str) -> bool { list.contains(s) }
+priv fn num_in(list: Vec<u32>, n: u32) -> bool { list.contains(n) }
+/// Whether each of `starts` begins some line.
+priv fn has_all(lines: Vec<str>, starts: Vec<str>) -> bool { for s in starts { if !lines.any({ l => std.text.starts_with(l, s) }) { return false } }; true }
+
+priv fn at(b: [u8], from: u64, s: str) -> bool {
+    if b.len < from + s.len() { return false }
+    for i in 0..s.len() { if b[from + i] != s.byte(i) { return false } }
+    true
+}
+
+/// `hex` is the bytes in hex.
+priv fn sig(b: [u8], from: u64, hex: str) -> bool {
+    let n: u64 = hex.len() / 2
+    if b.len < from + n { return false }
+    for i in 0..n { if b[from + i] != (std.enc.hex_nibble(hex.byte(i * 2)) ?? 0) * 16 + (std.enc.hex_nibble(hex.byte(i * 2 + 1)) ?? 0) { return false } }
+    true
+}
+
+priv fn find(b: [u8], s: str, from: u64, to: u64) -> Option<u64> {
+    let end: u64 = if to < b.len { to } else { b.len }
+    let i: u64 = from
+    while i + s.len() <= end { if b[i] == s.byte(0) && at(b, i, s) { return .Some(i) }; i += 1 }
+    .None
+}
+priv fn within(b: [u8], s: str, to: u64) -> bool { find(b, s, 0, to) is .Some(_) }
+
+priv fn space(c: u8) -> bool { c == ' ' || c == 9 || c == 10 || c == 12 || c == 13 }
+priv fn skip_space(b: [u8], from: u64) -> u64 { let i: u64 = from; while i < b.len && space(b[i]) { i += 1 }; i }
+priv fn upper(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c - 32 } else { c } }
+
+/// Like `at`, but letters that are capitals in `s` match in any case.
+priv fn at_fold(b: [u8], from: u64, s: str) -> bool {
+    if b.len < from + s.len() { return false }
+    for i in 0..s.len() { let c: u8 = s.byte(i); if (if c >= 'A' && c <= 'Z' { upper(b[from + i]) } else { b[from + i] }) != c { return false } }
+    true
+}
+
+priv fn line_end(b: [u8], from: u64) -> u64 { let i: u64 = from; while i < b.len && b[i] != 10 { i += 1 }; i }
+priv fn be32(b: [u8], i: u64) -> u32 { (b[i].to_u32() << 24) | (b[i + 1].to_u32() << 16) | (b[i + 2].to_u32() << 8) | b[i + 3].to_u32() }
+priv fn le32(b: [u8], i: u64) -> u32 { (b[i + 3].to_u32() << 24) | (b[i + 2].to_u32() << 16) | (b[i + 1].to_u32() << 8) | b[i].to_u32() }
+
+// ---- binary files ----
+
+/// Place, bytes in hex, and type; the first that fits wins.
+priv const SIGNS: [(u64, str, str); 92] = [
+    (0, "25464446", "application/vnd.fdf"), (0, "252150532d41646f62652d", "application/postscript"), (0, "38425053", "image/vnd.adobe.photoshop"),
+    (0, "2d2d2d2d2d424547494e20504b435337", "application/pkcs7-signature"), (2, "06092a864886f70d0107", "application/pkcs7-signature"),
+    (0, "89504e470d0a1a0a", "image/png"), (0, "ffd8ff", "image/jpeg"), (0, "ff0a", "image/jxl"), (0, "0000000c4a584c200d0a870a", "image/jxl"),
+    (0, "0000000c4a5853200d0a870a", "image/jxs"), (0, "474946383761", "image/gif"), (0, "474946383961", "image/gif"), (0, "4d5a", "application/vnd.microsoft.portable-executable"),
+    (0, "78617221", "application/x-xar"), (0, "425a68", "application/x-bzip2"), (0, "53494d504c4520203d202020202020202020202020202020202020202054", "application/fits"),
+    (0, "49492a00", "image/tiff"), (0, "4d4d002a", "image/tiff"), (0, "00000100", "image/x-icon"), (0, "00000200", "image/x-icon"),
+    (0, "664c614300000022", "audio/flac"), (0, "4d546864", "audio/midi"), (0, "4d414320960f00003400000018000000" , "audio/ape"), (0, "4d50434b", "audio/musepack"),
+    (0, "2321414d52", "audio/amr"), (0, "2e736e64", "audio/basic"), (0, "464c5601", "video/x-flv"), (0, "3026b2758e66cf11a6d900aa0062ce6c", "video/x-ms-asf"),
+    (0, "fff1", "audio/aac"), (0, "fff9", "audio/aac"), (0, "437265617469766520566f6963652046696c65", "audio/x-unknown"), (0, "234558544d33550a", "application/vnd.apple.mpegurl"),
+    (0, "234558544d33550d0a", "application/vnd.apple.mpegurl"), (0, "2e524d46", "application/vnd.rn-realmedia-vbr"), (0, "1f8b", "application/gzip"),
+    (0, "435753", "application/x-shockwave-flash"), (0, "465753", "application/x-shockwave-flash"), (0, "5a5753", "application/x-shockwave-flash"),
+    (0, "774f4646", "font/woff"), (0, "774f4632", "font/woff2"), (0, "7474636600010000", "font/collection"), (0, "7474636600020000", "font/collection"),
+    (0, "0061736d", "application/wasm"), (128, "4449434d", "application/dicom"), (0, "526172211a0700", "application/vnd.rar"), (0, "526172211a070100", "application/vnd.rar"),
+    (60, "424f4f4b4d4f4249", "application/x-mobipocket-ebook"), (0, "49544f4c49544c53", "application/x-ms-reader"), (0, "425047fb", "image/bpg"), (0, "d9d9f7", "application/cbor"),
+    (0, "53514c69746520666f726d6174203300", "application/vnd.sqlite3"), (0, "4e45531a", "application/vnd.nintendo.snes.rom"), (0, "4c00000001140200", "application/x-ms-shortcut"),
+    (0, "feedface", "application/x-mach-binary"), (0, "cefaedfe", "application/x-mach-binary"), (0, "feedfacf", "application/x-mach-binary"), (0, "cffaedfe", "application/x-mach-binary"),
+    (0, "69636e73", "image/x-icns"), (0, "233f52414449414e43450a", "image/vnd.radiance"), (4, "5374616e64617264204a6574204442", "application/x-msaccess"),
+    (4, "5374616e6461726420414345204442", "application/x-msaccess"), (0, "4d53434600000000", "application/vnd.ms-cab-compressed"), (0, "edabeedb", "application/x-rpm"), (0, "6472706d", "application/x-rpm"),
+    (0, "fd377a585a00", "application/x-xz"), (0, "4c5a4950", "application/lzip"), (0, "64383a616e6e6f756e6365", "application/x-bittorrent"),
+    (0, "c771", "application/x-cpio"), (0, "303730373037", "application/x-cpio"), (0, "303730373031", "application/x-cpio"), (0, "303730373032", "application/x-cpio"),
+    (0, "67696d7020786366", "image/x-xcf"), (20, "47504154", "image/x-gimp-pat"), (20, "47494d50", "image/x-gimp-gbr"), (0, "676c544602000000", "model/gltf-binary"), (0, "676c544601000000", "model/gltf-binary"),
+    (0, "4949bc01", "image/jxr"), (0, "50415231", "application/vnd.apache.parquet"), (0, "e4525c7b8cd8a74daeb15378d02996d3", "application/onenote"),
+    (0, "49545346030000006000000000", "application/vnd.ms-htmlhelp"), (0, "2020300a53454354494f4e0a", "image/vnd.dxf"), (0, "2020300d0a53454354494f4e0d0a", "image/vnd.dxf"),
+    (0, "300a53454354494f4e0a", "image/vnd.dxf"), (0, "300d0a53454354494f4e0d0a", "image/vnd.dxf"), (0, "4853500119b00", "application/x-os2-inf"), (0, "485350019b00", "application/x-os2-inf"),
+    (0, "485350109b00", "application/x-os2-hlp"), (0, "a1b2c3d4", "application/vnd.tcpdump.pcap"), (0, "d4c3b2a1", "application/vnd.tcpdump.pcap"), (0, "a1b23c4d", "application/vnd.tcpdump.pcap"),
+    (0, "4d3cb2a1", "application/vnd.tcpdump.pcap"), (0, "3c4d616b657246696c65", "?"),
+]
+
+priv const BRANDS: [str; 14] = [
+    "image/avif avif avis", "video/3gpp 3gp1 3gp2 3gp3 3gp4 3gp5 3gp6 3gp7 3gs7 3ge6 3ge7 3gg6", "video/3gpp2 3g24 3g25 3g26 3g2a 3g2b 3g2c KDDI",
+    "audio/mp4 F4A_ F4B_ M4B_ M4P_ MSNV NDAS", "video/quicktime mqt_", "audio/x-m4a M4A_", "video/x-m4v M4V_ M4VH M4VP", "image/heic heic heix",
+    "image/heic-sequence hevc hevx", "image/heif mif1 heim heis avic", "image/heif-sequence msf1 hevm hevs avcs", "video/mj2 mj2s mjp2 MFSM MGSV",
+    "video/vnd.dvb.file dby1 dsms dts1 dts2 dts3 dxo_ dmb1 dmpf drc1 dv1a dv1b dv2a dv2b dv3a dv3b dvr1 dvt1 emsg", "video/mp4",
+]
+
+priv const ZIPPED: [str; 12] = [
+    "epub+zip", "vnd.oasis.opendocument.text-template", "vnd.oasis.opendocument.text", "vnd.oasis.opendocument.spreadsheet-template", "vnd.oasis.opendocument.spreadsheet",
+    "vnd.oasis.opendocument.presentation-template", "vnd.oasis.opendocument.presentation", "vnd.oasis.opendocument.graphics-template", "vnd.oasis.opendocument.graphics",
+    "vnd.oasis.opendocument.formula", "vnd.oasis.opendocument.chart", "vnd.sun.xml.calc",
+]
+
+priv const TABLES: str = "acnt ankr avar bdat bhed bloc bsln cmap cvar cvt_ EBSC fdsc feat fmtx fond fpgm fvar gasp gcid glyf gvar hdmx head hhea hmtx hvgl hvpm just kern kerx lcar loca ltag maxp meta mort morx name opbd OS/2 GSUB GPOS BASE JSTF GDEF MATH CBDT CBLC CFF_ CFF2 COLR CPAL DSIG EBDT EBLC HVAR LTSH MERG MVAR PCLT post prep sbix STAT SVG_ VDMX vhea vmtx VORG VVAR"
+
+/// The names of files in a zip, as far as its first bytes tell.
+priv fn zip_names(b: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while find(b, "PK\u{3}\u{4}", i, b.len) is .Some(p) {
+        if p + 30 > b.len { break }
+        let n: u64 = b[p + 26].to_u64() + b[p + 27].to_u64() * 256
+        if n == 0 || p + 30 + n > b.len || out.len() >= 100 { break }
+        out.push(std.text.from_utf8_lossy(b[p + 30..p + 30 + n]))
+        i = p + 28
+    }
+    out
+}
+
+priv fn zip_kind(b: [u8]) -> str {
+    let names: Vec<str> = zip_names(b)
+    let office: bool = names.len() > 0 && (names[0] == "[Content_Types].xml" || ["_rels/", "docProps/", "customXml/", "[trash]/"].any({ p => std.text.starts_with(names[0], p) }))
+    for (dir, name) in [("word/", "wordprocessingml.document"), ("ppt/", "presentationml.presentation"), ("xl/", "spreadsheetml.sheet")] {
+        if names.len() > 0 && (std.text.starts_with(names[0], dir) || (office && names.any({ n => std.text.starts_with(n, dir) }))) { return "application/vnd.openxmlformats-officedocument.${name}" }
+    }
+    for z in ZIPPED { if at(b, 30, "mimetypeapplication/${z}") { return "application/${z}" } }
+    if names.any({ n => n == "AndroidManifest.xml" || n == "META-INF/com/android/build/gradle/app-metadata.properties" || n == "classes.dex" || n == "resources.arsc" || n == "res/drawable" }) { return "application/vnd.android.package-archive" }
+    if names.len() > 0 && (names[0] == "META-INF/" || names[0] == "META-INF/MANIFEST.MF") { return "application/java-archive" }
+    if b.len > 28 {
+        // An executable jar marks itself in the extra field of its first file.
+        let e: u64 = 30 + b[26].to_u64() + b[27].to_u64() * 256
+        if b.len > e + 1 && b[e] == 0xfe && b[e + 1] == 0xca { return "application/java-archive" }
+    }
+    if names.contains("doc.kml") { return "application/vnd.google-earth.kmz" }
+    if names.len() > 0 && (std.text.starts_with(names[0], "visio/") || (office && names.any({ n => std.text.starts_with(n, "visio/") }))) { return "application/vnd.ms-visio.drawing.main+xml" }
+    "application/zip"
+}
+
+/// Office files from before 2007.
+priv fn ole_kind(b: [u8]) -> str {
+    if b.len >= 512 {
+        let size: u64 = if b[26] == 4 && b[27] == 0 { 4096 } else { 512 }
+        let id: u64 = size * (1 + le32(b, 48).to_u64()) + 80
+        for (hex, name) in [
+            ("0b0d020000000000c000000000000046", "application/vnd.ms-outlook"), ("1008020000000000", "application/vnd.ms-excel"), ("2008020000000000", "application/vnd.ms-excel"),
+            ("011202000000000000c0000000000046", "application/vnd.ms-publisher"), ("108d81649b4fcf1186ea00aa00b929e8", "application/vnd.ms-powerpoint"), ("70ae7bea3bfbcd11a90300aa00510ea3", "application/vnd.ms-powerpoint"),
+            ("0609020000000000c000000000000046", "application/msword"), ("0009020000000000c000000000000046", "application/msword"), ("0709020000000000c000000000000046", "application/msword"),
+        ] { if sig(b, id, hex) { return name.clone() } }
+        for (hex, name) in [("0908100000060500", "application/vnd.ms-excel"), ("a0461df0", "application/vnd.ms-powerpoint"), ("006e1ef0", "application/vnd.ms-powerpoint"), ("0f00e803", "application/vnd.ms-powerpoint")] { if sig(b, 512, hex) { return name.clone() } }
+        if within(b, "W\0o\0r\0d\0D\0o\0c\0u\0m\0e\0n\0t", b.len) { return "application/msword" }
+        if within(b, "W\0o\0r\0k\0b\0o\0o\0k", b.len) { return "application/vnd.ms-excel" }
+        if within(b, "P\0o\0w\0e\0r\0P\0o\0i\0n\0t", b.len) { return "application/vnd.ms-powerpoint" }
+    }
+    "application/x-ole-storage"
+}
+
+priv fn is_tar(b: [u8]) -> bool {
+    if b.len < 512 || within(b, "/gpkg-1\0", 100) { return false }
+    let want: u64 = 0
+    let any: bool = false
+    for i in 148..156 {
+        let c: u8 = b[i]
+        if c == 0 || c == ' ' { if any { break }; continue }
+        if c < '0' || c > '7' { return false }
+        any = true
+        want = want * 8 + (c - '0').to_u64()
+    }
+    let sum: u64 = 0
+    for i in 0..512 { sum += if i >= 148 && i < 156 { 32 } else { b[i].to_u64() } }
+    any && sum == want
+}
+
+priv fn is_mp3(b: [u8]) -> bool {
+    if b.len < 3 { return false }
+    if at(b, 0, "ID3") { return b.len > 9 && b[3] >= 2 && b[3] <= 4 && b[4] == 0 && (b[5] & 15) == 0 && (b[6] | b[7] | b[8] | b[9]) < 128 && (b[6] | b[7] | b[8] | b[9]) > 0 }
+    if b[0] != 0xff { return false }
+    let c: u8 = b[1] & 0xfe
+    c == 0xfa || c == 0xf2 || c == 0xe2 || c == 0xfc || c == 0xf4
+}
+
+priv fn is_pyc(b: [u8]) -> bool { b.len >= 8 && b[2] == 13 && b[3] == 10 && b[1] >= 0x0b && (b[1] == 0xf2 || b[1] == 0xf3 || b[1] <= 0x0e) && (b[1] < 0x0d || b[1] >= 0xf2 || le32(b, 4) <= 3) }
+
+priv fn riff(b: [u8], kind: str) -> bool { b.len > 12 && at(b, 0, "RIFF") && at(b, 8, kind) }
+
+priv fn binary_kind(b: [u8]) -> str {
+    if at(b, 0, "/* XPM */") { return "image/x-xpixmap" }
+    if sig(b, 0, "377abcaf271c") { return "application/x-7z-compressed" }
+    if b.len > 3 && at(b, 0, "PK") && (b[2] == 3 || b[2] == 5 || b[2] == 7) && (b[3] == 4 || b[3] == 6 || b[3] == 8) { return zip_kind(b) }
+    if within(b, "%PDF-", 1024) { return "application/pdf" }
+    if sig(b, 0, "d0cf11e0a1b11ae1") { return ole_kind(b) }
+    if sig(b, 0, "4f67675300") {
+        if ["\u{7f}FLAC", "\u{1}vorbis", "OpusHead", "Speex   "].any({ s => at(b, 28, s) }) { return "audio/ogg" }
+        if sig(b, 28, "807468656f7261") || at(b, 28, "fishead\0") || at(b, 28, "\u{1}video\0\0\0") { return "video/ogg" }
+        return "application/ogg"
+    }
+    if sig(b, 0, "89504e470d0a1a0a") {
+        let i: u64 = 8
+        while i + 8 <= b.len {
+            if at(b, i + 4, "acTL") { return "image/apng" }
+            if at(b, i + 4, "IDAT") { break }
+            i += be32(b, i).to_u64() + 12
+        }
+        return "image/png"
+    }
+    if b.len >= 24 && (at(b, 4, "jP  ") || at(b, 4, "jP2 ")) { for (s, n) in [("jp2 ", "image/jp2"), ("jpx ", "image/jpx"), ("jpm ", "image/jpm")] { if at(b, 20, s) { return n.clone() } } }
+    if riff(b, "WEBP") { return "image/webp" }
+    if sig(b, 0, "7f454c46") {
+        if b.len > 17 { for i in 1..5 { if b[16].to_u64() + b[17].to_u64() == i && (b[16] == 0 || b[17] == 0) { return ["application/x-object", "application/x-executable", "application/x-sharedlib", "application/x-coredump"][i - 1].clone() } } }
+        return "application/x-elf"
+    }
+    if at(b, 0, "!<arch>") { return if at(b, 8, "debian-binary") { "application/vnd.debian.binary-package" } else { "application/x-archive" } }
+    if is_tar(b) { return "application/x-tar" }
+    if b.len >= 18 && at(b, 0, "BM") && num_in([48, 24, 16, 64, 52, 56, 40, 124, 108], le32(b, 14)) { return "image/bmp" }
+    if b.len > 20 && ((be32(b, 0) == 0x200 && b[6] != 0 && b[7] == 0) || (be32(b, 0) == 0x1a00 && b[20] > 0 && b[20] < 32)) { return "application/vnd.lotus-1-2-3" }
+    if riff(b, "WAVE") { return "audio/wav" }
+    if b.len > 12 && at(b, 0, "FORM") && at(b, 8, "AIFF") { return "audio/aiff" }
+    if b.len > 3 && sig(b, 0, "000001") && b[3] >= 0xb0 && b[3] <= 0xbf { return "video/mpeg" }
+    if b.len >= 12 {
+        if (at(b, 4, "ftypqt  ") || at(b, 4, "ftypmoov")) && b[0] == 0 { return "video/quicktime" }
+        if ["moov\0", "mdat\0", "free\0", "skip\0", "pnot\0"].any({ s => at(b, 4, s) }) || sig(b, 0, "0000000877696465") { return "video/quicktime" }
+        if b[0] == 0 && at(b, 4, "ftyp") {
+            for line in BRANDS { let w: Vec<str> = std.text.split(line, " "); for x in w[1..w.len()] { if at(b, 8, std.text.replace(x, "_", " ")) { return w[0].clone() } } }
+            return "video/mp4"
+        }
+    }
+    if sig(b, 0, "1a45dfa3") {
+        // The name stands behind this mark and a length of one or more bytes.
+        for i in 4..(if b.len < 4096 { b.len } else { 4096 }) {
+            if i + 3 < b.len && b[i] == 0x42 && b[i + 1] == 0x82 {
+                let n: u64 = 1
+                let v: u8 = b[i + 2]
+                while n < 8 && (v & (0x80u8 >> (n - 1).to_u8())) == 0 { n += 1 }
+                if at(b, i + 2 + n, "webm") { return "video/webm" }
+                if at(b, i + 2 + n, "matroska") { return "video/matroska" }
+                break
+            }
+        }
+    }
+    if b.len > 16 && at(b, 0, "RIFF") && at(b, 8, "AVI LIST") { return "video/x-msvideo" }
+    if b.len >= 8 && be32(b, 0) == 0xcafebabe { if b[7] > 30 { return "application/x-java-applet" }; if b[7] < 20 { return "application/x-mach-binary" } }
+    if b.len >= 16 && at(b, 0, "Cr24") {
+        let z: u64 = 16 + le32(b, 8).to_u64() + le32(b, 12).to_u64()
+        if z + 3 < b.len && at(b, z, "PK") { return "application/x-chrome-extension" }
+    }
+    if b.len >= 16 && sig(b, 0, "00010000") { for t in std.text.split(TABLES, " ") { if at(b, 12, std.text.replace(t, "_", " ")) { return "font/ttf" } } }
+    if b.len > 48 && at(b, 0, "OTTO\0") && find(b, "CFF ", 12, 48) is .Some(_) { return "font/otf" }
+    if b.len > 35 && at(b, 34, "LP") && (sig(b, 8, "020001") || sig(b, 8, "010000") || sig(b, 8, "020002")) { return "application/vnd.ms-fontobject" }
+    if sig(b, 0, "0000270a") {
+        let shape: bool = b.len >= 112 && le32(b, 28) == 1000 && empty(b, 4, 24) && num_in([0, 1, 3, 5, 8, 11, 13, 15, 18, 21, 23, 25, 28, 31], le32(b, 108))
+        return if shape { "application/vnd.shp" } else { "application/vnd.shx" }
+    }
+    if b.len >= 68 && b[2] > 0 && b[2] <= 12 && b[3] > 0 && b[3] <= 31 && b[12] == 0 && b[13] == 0 && b[30] == 0 && b[31] == 0 && b[28] <= 1
+        && num_in([2, 3, 4, 5, 0x30, 0x31, 0x32, 0x42, 0x62, 0x7b, 0x82, 0x83, 0x87, 0x8a, 0x8b, 0x8e, 0xb3, 0xcb, 0xe5, 0xf5, 0xf4, 0xfb], b[0].to_u32()) { return "application/x-dbf" }
+    if at(b, 0, "AT&TFORM") && ["DJVM", "DJVU", "DJVI", "THUM"].any({ s => at(b, 12, s) }) { return "image/vnd.djvu" }
+    if at(b, 0, "AC") && ["1.40", "1.50", "2.10", "1002", "1003", "1004", "1006", "1009", "1012", "1014", "1015", "1018", "1021", "1024", "1032"].any({ s => at(b, 2, s) }) { return "image/vnd.dwg" }
+    if riff(b, "QLCM") { return "audio/qcelp" }
+    if b.len >= 24 && at(b, 20, "4500") && !b[0..5].to_vec().any({ c => c < '0' || c > '9' }) && within(b, "\u{1e}", 2048) { return "application/marc" }
+    if b.len >= 4 { let z: u32 = le32(b, 0); if (z >= 0xfd2fb522 && z <= 0xfd2fb528) || (z >= 0x184d2a50 && z <= 0x184d2a5f) { return "application/zstd" } }
+    if b.len >= 44 && at(b, 0, "TZif") && be32(b, 36) != 0 { return "application/tzif" }
+    if b.len > 7 && at(b, 0, "ISc(") && b[6] == 0 && (b[7] == 1 || b[7] == 2 || b[7] == 4) { return "application/x-installshield" }
+    if b.len > 9 && sig(b, 0, "ff575043") && b[8] == 1 && b[9] == 10 { return "application/vnd.wordperfect" }
+    for (from, hex, name) in SIGNS { if name != "?" && hex.len() % 2 == 0 && sig(b, from, hex) { return name.clone() } }
+    if b.len > 7 && at(b, 0, "GRIB") && (b[7] == 1 || b[7] == 2) { return "application/grib" }
+    if b.len > 7 && at(b, 0, "BUFR") && (b[7] == 3 || b[7] == 4) { return "application/bufr" }
+    if b.len > 1 && b[0] == 'x' && (b[0].to_u32() * 256 + b[1].to_u32()) % 31 == 0 && !looks_text(b) { return "application/zlib" }
+    if (at(b, 0, "<MakerFile") || at(b, 0, "<MakerDictionary") || at_fold(b, 0, "<BOOKFILE")) && within(b, "\0", 512) { return "application/vnd.framemaker" }
+    if is_pyc(b) { return "application/x-bytecode.python" }
+    if is_mp3(b) { return "audio/mpeg" }
+    ""
+}
+
+// ---- text files ----
+
+/// Type, whether the name must end there, and the names of the program.
+priv const PROGRAMS: [(str, bool, str); 8] = [
+    ("text/x-php", false, "php"), ("text/javascript", false, "node nodejs"), ("text/x-lua", true, "lua"), ("text/x-perl", true, "perl"),
+    ("text/x-python", false, "python"), ("text/x-ruby", false, "ruby"), ("text/x-tcl", false, "tcl wish"), ("text/x-shellscript", true, "sh bash csh dash ksh tcsh zsh"),
+]
+
+/// The type by the `#!` line.
+priv fn script_kind(b: [u8]) -> str {
+    if !at(b, 0, "#!") { return "" }
+    let line: str = std.text.trim(std.text.from_utf8_lossy(b[2..line_end(b, 0)]))
+    for (kind, whole, names) in PROGRAMS {
+        for name in std.text.split(names, " ") {
+            let rest: Option<str> = .None
+            let dirs: Vec<str> = match kind {
+                "text/x-shellscript" => if name == "sh" { ["/bin/"] } else { ["/bin/", "/usr/local/bin/"] },
+                "text/javascript" => ["/bin/", "/usr/bin/"],
+                "text/x-perl" => ["/usr/bin/"],
+                _ => ["/usr/bin/", "/usr/local/bin/"],
+            }
+            for d in dirs { if std.text.starts_with(line, "${d}${name}") { rest = .Some(line[d.len() + name.len()..line.len()].clone()) } }
+            if name != "sh" && std.text.starts_with(line, "/usr/bin/env ") {
+                let after: str = std.text.trim_start(line[13..line.len()])
+                if std.text.starts_with(after, "-S ") { after = std.text.trim_start(after[3..after.len()]) }
+                if std.text.starts_with(after, name) { rest = .Some(after[name.len()..after.len()].clone()) }
+            }
+            if rest is .Some(r) { if !whole || r == "" || r.byte(0) == ' ' || r.byte(0) == 9 { return kind.clone() } }
+        }
+    }
+    ""
+}
+
+/// Start of the root element, what must come after it, and the type.
+priv const XMLS: [(str, str, str); 21] = [
+    ("<rss", "", "application/rss+xml"), ("<feed", "xmlns=\"http://www.w3.org/2005/Atom\"", "application/atom+xml"),
+    ("<X3D", "xmlns:xsd=\"http://www.w3.org/2001/XMLSchema-instance\"", "model/x3d+xml"), ("<kml", "xmlns=\"http://www.opengis.net/kml/2.2\"", "application/vnd.google-earth.kml+xml"),
+    ("<kml", "xmlns=\"http://earth.google.com/kml/2.0\"", "application/vnd.google-earth.kml+xml"), ("<kml", "xmlns=\"http://earth.google.com/kml/2.1\"", "application/vnd.google-earth.kml+xml"),
+    ("<kml", "xmlns=\"http://earth.google.com/kml/2.2\"", "application/vnd.google-earth.kml+xml"), ("<xliff", "xmlns=\"urn:oasis:names:tc:xliff:document:1.2\"", "application/x-xliff+xml"),
+    ("<COLLADA", "xmlns=\"http://www.collada.org/2005/11/COLLADASchema\"", "model/vnd.collada+xml"), ("", "xmlns:gml=\"http://www.opengis.net/gml\"", "application/gml+xml"),
+    ("", "xmlns:gml=\"http://www.opengis.net/gml/3.2\"", "application/gml+xml"), ("", "xmlns:gml=\"http://www.opengis.net/gml/3.3/exr\"", "application/gml+xml"),
+    ("<gpx", "xmlns=\"http://www.topografix.com/GPX/1/1\"", "application/gpx+xml"), ("<TrainingCenterDatabase", "xmlns=\"http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2\"", "application/vnd.garmin.tcx+xml"),
+    ("<amf", "", "application/x-amf"), ("<model", "xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"),
+    ("<xfdf", "xmlns=\"http://ns.adobe.com/xfdf/\"", "application/vnd.adobe.xfdf"), ("<Ontology", "xmlns=\"http://www.w3.org/2002/07/owl#\"", "application/owl+xml"),
+    ("<html xmlns=", "", "application/xhtml+xml"), ("<!DOCTYPE html", "", "application/xhtml+xml"), ("<bom", "xmlns=\"http://cyclonedx.org/schema/bom/", "application/vnd.cyclonedx+xml"),
+]
+
+priv fn xml_kind(b: [u8]) -> str {
+    let from: u64 = skip_space(b, 0)
+    for (tag, ns, kind) in XMLS {
+        let p: u64 = 0
+        if tag != "" { if find(b, tag, from, from + 512) is .Some(i) { p = i } else { continue } }
+        if ns == "" || (find(b, ns, p, from + 512) is .Some(_)) { return kind.clone() }
+    }
+    "text/xml"
+}
+
+priv fn is_svg(b: [u8]) -> bool {
+    let i: u64 = skip_space(b, 0)
+    if at(b, i, "<?xml") { return if find(b, "version", i, line_end(b, i)) is .Some(_) { within(b, "<svg", 4096) } else { false } }
+    while at(b, i, "<!--") { if find(b, "-->", i, b.len) is .Some(e) { i = skip_space(b, e + 3) } else { return false } }
+    if !at(b, i, "<svg") { return false }
+    let end: u64 = if find(b, ">", i, b.len) is .Some(e) { e } else { b.len }
+    (find(b, "xmlns=\"http://www.w3.org/2000/svg\"", i, end) is .Some(_)) || (find(b, "xmlns='http://www.w3.org/2000/svg'", i, end) is .Some(_))
+}
+
+/// Reads one JSON value. Answers whether it is whole, and whether it is right as far as it goes.
+priv fn json_state(b: [u8]) -> (bool, bool) {
+    let stack: Vec<u8> = []
+    // What may come next: 0 a value, 1 a value or `]`, 2 a key or `}`, 3 a key, 4 `:`, 5 `,` or the end of the list or map.
+    let want: u8 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == ' ' || c == 9 || c == 10 || c == 13 { i += 1; continue }
+        if want == 5 {
+            let top: u8 = stack[stack.len() - 1]
+            if c == ',' { want = if top == '{' { 3 } else { 0 }; i += 1; continue }
+            if (top == '{' && c == '}') || (top == '[' && c == ']') { stack.truncate(stack.len() - 1); i += 1 } else { return (false, false) }
+        } else if want == 4 {
+            if c != ':' { return (false, false) }
+            want = 0
+            i += 1
+            continue
+        } else if (want == 2 && c == '}') || (want == 1 && c == ']') {
+            stack.truncate(stack.len() - 1)
+            i += 1
+        } else if c == '"' {
+            i += 1
+            while i < b.len && b[i] != '"' { if b[i] < 32 { return (false, false) }; i += if b[i] == '\\' { 2 } else { 1 } }
+            if i >= b.len { return (false, true) }
+            i += 1
+            if want == 2 || want == 3 { want = 4; continue }
+        } else if want == 2 || want == 3 { return (false, false) }
+        else if c == '{' || c == '[' { stack.push(c); want = if c == '{' { 2 } else { 1 }; i += 1; continue }
+        else {
+            let from: u64 = i
+            while i < b.len && ((b[i] >= '0' && b[i] <= '9') || (b[i] >= 'a' && b[i] <= 'z') || b[i] == '-' || b[i] == '+' || b[i] == '.' || b[i] == 'E') { i += 1 }
+            let word: str = std.text.from_utf8_lossy(b[from..i])
+            let whole: bool = word == "true" || word == "false" || word == "null" || (try { let _ = std.num.parse_f64(word)?; word.byte(0) == '-' || (word.byte(0) >= '0' && word.byte(0) <= '9') } catch { _ => false })
+            if !whole { return (false, i == b.len && word != "" && (std.text.starts_with("true", word) || std.text.starts_with("false", word) || std.text.starts_with("null", word) || word == "-")) }
+        }
+        want = 5
+        if stack.len() == 0 { return if skip_space(b, i) == b.len { (true, true) } else { (false, false) } }
+    }
+    (false, true)
+}
+
+priv fn json_kind(b: [u8]) -> str {
+    let i: u64 = skip_space(b, 0)
+    if i < b.len && (b[i] == '{' || b[i] == '[') {
+        let (whole, fine): (bool, bool) = json_state(b)
+        if whole || (fine && b.len >= HEAD) {
+            if whole && b[i] == '{' {
+                let v: Val = try { read_json(std.text.from_utf8_lossy(b))? } catch { _ => null_val() }
+                if one_of(["Feature", "FeatureCollection", "Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon", "GeometryCollection"], text_of(v, "type") ?? "") { return "application/geo+json" }
+                if one_of(["1.0", "2.0"], text_of(get(v, "asset"), "version") ?? "") { return "model/gltf+json" }
+                if text_of(v, "bomFormat") == .Some("CycloneDX") { return "application/vnd.cyclonedx+json" }
+            }
+            return "application/json"
+        }
+    }
+    // One value per line.
+    let lines: u64 = 0
+    let big: bool = false
+    let p: u64 = 0
+    while p < b.len {
+        let e: u64 = line_end(b, p)
+        let end: u64 = if e > p && b[e - 1] == 13 { e - 1 } else { e }
+        let line: [u8] = b[p..end]
+        let (whole, fine): (bool, bool) = if line.len == 0 { (true, true) } else { json_state(line) }
+        if !whole && !(fine && e >= b.len) { return "" }
+        if line.len > 0 && (line[0] == '{' || line[0] == '[') { big = true }
+        lines += 1
+        p = e + 1
+    }
+    if lines > 1 && big { "application/x-ndjson" } else { "" }
+}
+
+/// Fields per record, for up to ten records. Quoted fields may hold the separator and line ends.
+priv fn is_table(b: [u8], comma: u8) -> bool {
+    let i: u64 = 0
+    let first: u64 = 0
+    let rows: u64 = 0
+    while i < b.len {
+        if b[i] == '#' { i = line_end(b, i) + 1; continue }
+        if b[i] == 10 || (b[i] == 13 && i + 1 < b.len && b[i + 1] == 10) { i += 1; continue }
+        let n: u64 = 1
+        let quoted: bool = false
+        let start: bool = true
+        while i < b.len {
+            let c: u8 = b[i]
+            if quoted { if c == '"' { if i + 1 < b.len && b[i + 1] == '"' { i += 1 } else { quoted = false } } }
+            else if c == '"' && start { quoted = true }
+            else if c == comma { n += 1; start = true; i += 1; continue }
+            else if c == 10 { break }
+            start = false
+            i += 1
+        }
+        if rows == 0 { if n < 2 { return false }; first = n }
+        else if n != first { if b.len >= HEAD && n < first && i >= b.len { break }; return false }
+        rows += 1
+        if rows >= 10 { return true }
+        i += 1
+    }
+    rows >= 2
+}
+
+priv const TAGS: [str; 17] = ["<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT", "<TABLE", "<A", "<STYLE", "<TITLE", "<B", "<BODY", "<BR", "<P", "<!--"]
+priv const MAIL: [str; 16] = ["MESSAGE-ID: ", "From: ", "To: ", "CC: ", "Date: ", "Subject: ", "Received: ", "Relay-Version: ", "#! rnews", "N#! rnews", "Forward to", "Pipe to", "DELIVERED-TO: ", "RETURN-PATH: ", "Content-Type: ", "Content-Transfer-Encoding: "]
+
+/// `12:34:56,789` in thousandths.
+priv fn clock_of(s: str) -> Option<u64> {
+    if s.len() != 12 || s.byte(2) != ':' || s.byte(5) != ':' || s.byte(8) != ',' { return .None }
+    try { let h: u64 = std.text.parse_u64(s[0..2])?; let m: u64 = std.text.parse_u64(s[3..5])?; let x: u64 = std.text.parse_u64(s[6..8])?; let f: u64 = std.text.parse_u64(s[9..12])?; if h < 24 && m < 60 && x < 60 { .Some(((h * 60 + m) * 60 + x) * 1000 + f) } else { .None } } catch { _ => .None }
+}
+
+priv fn mail_line(line: str) -> bool { let b: Vec<u8> = std.bytes.of_str(line); for h in MAIL { if at(b.view_of(), 0, h) || ((h == "MESSAGE-ID: " || h == "CC: " || h == "DELIVERED-TO: " || h == "RETURN-PATH: ") && at_fold(b.view_of(), 0, h)) { return true } }; false }
+
+priv fn text_kind(b: [u8]) -> str {
+    if is_svg(b) { return "image/svg+xml" }
+    let from: u64 = skip_space(b, if sig(b, 0, "efbbbf") { 3 } else { 0 })
+    for t in TAGS { let e: u64 = from + t.len(); if at_fold(b, from, t) && e < b.len && (space(b[e]) || b[e] == '>') { return "text/html" } }
+    if at_fold(b, from, "<?XML") && from + 5 < b.len && space(b[from + 5]) { return xml_kind(b) }
+    if at_fold(b, 0, "<?PHP") || at(b, 0, "<?\n") || at(b, 0, "<?\r") || at(b, 0, "<? ") { return "text/x-php" }
+    let script: str = script_kind(b)
+    if script != "" { return script }
+    let json: str = json_kind(b)
+    if json != "" { return json }
+    if at(b, 0, "{\\rtf") { return "text/rtf" }
+    let lines: Vec<str> = [if std.text.ends_with(l, "\r") { l[0..l.len() - 1].clone() } else { l.clone() } for l in std.text.split(std.text.from_utf8_lossy(b), "\n")]
+    if lines.len() > 2 && lines[0] == "1" && lines[1].len() == 29 && lines[1][12..17] == " --> " && lines[2] != "" {
+        if clock_of(lines[1][0..12].clone()) is .Some(x) { if clock_of(lines[1][17..29].clone()) is .Some(y) { if x <= y { return "application/x-subrip" } } }
+    }
+    if is_table(b, ',') { return "text/csv" }
+    if is_table(b, 9) { return "text/tab-separated-values" }
+    if lines.len() > 1 && std.text.upper(lines[0]) == "BEGIN:VCARD" { return "text/vcard" }
+    if lines.len() > 1 && std.text.upper(lines[0]) == "BEGIN:VCALENDAR" { return "text/calendar" }
+    if at(b, 0, "WARC/1.0") || at(b, 0, "WARC/1.1") { return "application/warc" }
+    let v: u64 = if sig(b, 0, "efbbbf") { 3 } else { 0 }
+    if at(b, v, "WEBVTT") && (b.len == v + 6 || space(b[v + 6])) { return "text/vtt" }
+    for (one, two, kind) in [("P1", "P4", "bitmap"), ("P2", "P5", "graymap"), ("P3", "P6", "pixmap")] {
+        if lines[0] != one && lines[0] != two { continue }
+        for l in lines[1..lines.len()] {
+            if l == "" || std.text.starts_with(l, "#") { continue }
+            let w: Vec<str> = [x.clone() for x in std.text.split(l, " ") if x != ""]
+            if w.len() > 1 && try { std.text.parse_u64(w[0])? > 0 && std.text.parse_u64(w[1])? > 0 } catch { _ => false } { return "image/x-portable-${kind}" }
+            break
+        }
+    }
+    if lines[0] == "P7" && has_all(lines, ["WIDTH ", "HEIGHT ", "DEPTH ", "MAXVAL ", "ENDHDR"]) { return "image/x-portable-arbitrarymap" }
+    if mail_line(lines[0]) { for i in 1..21 { if i < lines.len() && mail_line(lines[i]) { return "message/rfc822" } } }
+    if std.text.trim_start(lines[0]) == "0 HEAD" { for i in 1..11 { if i < lines.len() && lines[i] == "1 GEDC" { return "text/vnd.familysearch.gedcom" } } }
+    "text/plain"
+}
+
+priv fn detect(b: [u8]) -> str {
+    let kind: str = binary_kind(b)
+    if kind != "" { return kind }
+    if looks_text(b) { text_kind(b) } else { "application/octet-stream" }
+}
+
+fn empty(b: [u8], from: u64, to: u64) -> bool {
+    for i in from..to { if b[i] != 0 { return false } }
+    true
+}

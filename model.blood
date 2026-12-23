@@ -1,0 +1,386 @@
+/// The settings of lefthook.yml with their types.
+namespace bloodhook
+
+pub struct Remote {
+    pub url: str
+    pub ref: str
+    pub configs: Vec<str>
+    pub refetch: bool
+    pub every: str
+}
+
+pub struct Group {
+    pub root: str
+    pub parallel: bool
+    pub piped: bool
+    pub jobs: Vec<Job>
+}
+
+pub struct Job {
+    pub name: str = ""
+    pub run: str = ""
+    pub script: str = ""
+    pub runner: str = ""
+    pub args: str = ""
+    pub root: str = ""
+    pub files: str = ""
+    pub fail_text: str = ""
+    pub timeout: i64 = 0
+    pub glob: Vec<str> = []
+    pub exclude: Vec<str> = []
+    pub tags: Vec<str> = []
+    pub file_types: Vec<str> = []
+    pub env: Vec<(str, str)> = []
+    pub interactive: bool = false
+    pub use_stdin: bool = false
+    pub stage_fixed: bool = false
+    pub skip: Val = Val {}
+    pub only: Val = Val {}
+    pub group: Option<Group> = .None
+    pub priority: i64 = 0
+}
+
+pub struct Hook {
+    pub name: str
+    pub parallel: bool = false
+    pub piped: bool = false
+    pub follow: bool = false
+    pub fail_on_changes: str = ""
+    pub fail_on_changes_diff: Option<bool> = .None
+    pub files: str = ""
+    pub exclude_tags: Vec<str> = []
+    pub exclude: Vec<str> = []
+    pub skip: Val = Val {}
+    pub only: Val = Val {}
+    pub setup: Vec<str> = []
+    pub jobs: Vec<Job> = []
+    pub commands: Vec<Job> = []
+    pub scripts: Vec<Job> = []
+}
+
+pub struct Config {
+    pub min_version: str = ""
+    pub lefthook: str = ""
+    pub source_dir: str = ".lefthook"
+    pub source_dir_local: str = ".lefthook-local"
+    pub rc: str = ""
+    pub output: Val = Val {}
+    pub colors: Val = Val {}
+    pub extends: Vec<str> = []
+    pub no_tty: bool = false
+    pub assert_installed: bool = false
+    pub skip_lfs: bool = false
+    pub no_auto_install: bool = false
+    pub non_git_hooks: bool = false
+    pub glob_matcher: str = ""
+    pub remotes: Vec<Remote> = []
+    pub templates: Vec<(str, str)> = []
+    pub ai: Val = Val {}
+    pub telemetry: Val = Val {}
+    pub hooks: Vec<Hook> = []
+}
+
+pub const GIT_HOOKS: [str; 28] = [
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
+    "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive",
+    "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate",
+    "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit", "post-index-change",
+]
+
+pub fn known_hook(name: str) -> bool { for h in GIT_HOOKS { if h == name { return true } }; false }
+
+priv fn field(v: Val, key: str) -> Val { if slot_fold(v, key) is .Some(i) { v.items[i].clone() } else { null_val() } }
+
+priv fn job_of(v: Val, name: str) -> Job fails { Fault } {
+    if v.kind != .Map && v.kind != .Null { fail Fault { message: "'${name}' expected a map" } }
+    let g: Val = field(v, "group")
+    let group: Option<Group> = if g.kind == .Null { .None } else {
+        .Some(Group {
+            root: as_text(field(g, "root"), "root")?,
+            parallel: as_flag(field(g, "parallel"), "parallel")?,
+            piped: as_flag(field(g, "piped"), "piped")?,
+            jobs: jobs_of(field(g, "jobs"))?,
+        })
+    }
+    Job {
+        name: as_text(field(v, "name"), "name")?,
+        run: as_text(field(v, "run"), "run")?,
+        script: as_text(field(v, "script"), "script")?,
+        runner: as_text(field(v, "runner"), "runner")?,
+        args: as_text(field(v, "args"), "args")?,
+        root: as_text(field(v, "root"), "root")?,
+        files: as_text(field(v, "files"), "files")?,
+        fail_text: as_text(field(v, "fail_text"), "fail_text")?,
+        timeout: as_span(field(v, "timeout"), "timeout")?,
+        glob: as_texts(field(v, "glob"), "glob")?,
+        exclude: as_texts(field(v, "exclude"), "exclude")?,
+        tags: as_texts(field(v, "tags"), "tags")?,
+        file_types: as_texts(field(v, "file_types"), "file_types")?,
+        env: as_env(field(v, "env"), "env")?,
+        interactive: as_flag(field(v, "interactive"), "interactive")?,
+        use_stdin: as_flag(field(v, "use_stdin"), "use_stdin")?,
+        stage_fixed: as_flag(field(v, "stage_fixed"), "stage_fixed")?,
+        skip: field(v, "skip"),
+        only: field(v, "only"),
+        group: move group,
+        priority: as_number(field(v, "priority"), "priority")?,
+    }
+}
+
+priv fn jobs_of(v: Val) -> Vec<Job> fails { Fault } {
+    let out: Vec<Job> = []
+    for j in as_items(v) { out.push(job_of(j, "jobs")?) }
+    out
+}
+
+priv fn num_prefix(s: str) -> i64 {
+    let i: u64 = 0
+    while i < s.len() && i < 18 && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }
+    if i == 0 { -1 } else { try { std.text.parse_i64(s[0..i])? } catch { _ => -1 } }
+}
+
+/// Priority first (0 goes last), then a leading number, then the name.
+priv fn job_order(a: Job, b: Job) -> std.Ordering {
+    if a.priority != 0 || b.priority != 0 {
+        if a.priority == 0 { return if b.priority == 0 { .Equal } else { .Greater } }
+        if b.priority == 0 { return .Less }
+        if a.priority != b.priority { return std.Ord.cmp(a.priority, b.priority) }
+        return std.Ord.cmp(a.name, b.name)
+    }
+    let x: i64 = num_prefix(a.name)
+    let y: i64 = num_prefix(b.name)
+    if x == y { return std.Ord.cmp(a.name, b.name) }
+    if x == -1 { .Greater } else if y == -1 { .Less } else { std.Ord.cmp(x, y) }
+}
+
+priv fn named_jobs(v: Val, what: str, script: bool) -> Vec<Job> fails { Fault } {
+    if v.kind != .Map && v.kind != .Null { fail Fault { message: "'${what}' expected a map" } }
+    let out: Vec<Job> = []
+    for i in 0..v.keys.len() {
+        let j: Job = job_of(v.items[i], v.keys[i])?
+        j.name = v.keys[i].clone()
+        j.group = .None
+        j.script = if script { v.keys[i].clone() } else { "" }
+        if script { j.run = ""; j.root = ""; j.files = ""; j.glob = []; j.exclude = []; j.file_types = [] }
+        else { j.runner = ""; j.args = "" }
+        out.push(move j)
+    }
+    out.sort_by({ a, b => job_order(a, b) })
+    out
+}
+
+pub fn hook_of(v: Val, name: str) -> Hook fails { Fault } {
+    let diff: Val = field(v, "fail_on_changes_diff")
+    let setup: Vec<str> = []
+    for s in as_items(field(v, "setup")) { setup.push(as_text(field(s, "run"), "run")?) }
+    Hook {
+        name: name.clone(),
+        parallel: as_flag(field(v, "parallel"), "parallel")?,
+        piped: as_flag(field(v, "piped"), "piped")?,
+        follow: as_flag(field(v, "follow"), "follow")?,
+        fail_on_changes: as_text(field(v, "fail_on_changes"), "fail_on_changes")?,
+        fail_on_changes_diff: if diff.kind == .Null { .None } else { .Some(as_flag(diff, "fail_on_changes_diff")?) },
+        files: as_text(field(v, "files"), "files")?,
+        exclude_tags: as_texts(field(v, "exclude_tags"), "exclude_tags")?,
+        exclude: as_texts(field(v, "exclude"), "exclude")?,
+        skip: field(v, "skip"),
+        only: field(v, "only"),
+        setup: move setup,
+        jobs: jobs_of(field(v, "jobs"))?,
+        commands: named_jobs(field(v, "commands"), "commands", false)?,
+        scripts: named_jobs(field(v, "scripts"), "scripts", true)?,
+    }
+}
+
+pub fn remotes_of(v: Val) -> Vec<Remote> fails { Fault } {
+    let out: Vec<Remote> = []
+    for r in as_items(field(v, "remotes")) {
+        out.push(Remote {
+            url: as_text(field(r, "git_url"), "git_url")?,
+            ref: as_text(field(r, "ref"), "ref")?,
+            configs: as_texts(field(r, "configs"), "configs")?,
+            refetch: as_flag(field(r, "refetch"), "refetch")?,
+            every: as_text(field(r, "refetch_frequency"), "refetch_frequency")?,
+        })
+    }
+    out
+}
+
+/// Every setting that is not a hook.
+pub fn config_of(v: Val, move hooks: Vec<Hook>) -> Config fails { Fault } {
+    let c: Config = Config {
+        min_version: as_text(field(v, "min_version"), "min_version")?,
+        lefthook: as_text(field(v, "lefthook"), "lefthook")?,
+        rc: as_text(field(v, "rc"), "rc")?,
+        output: field(v, "output"),
+        colors: field(v, "colors"),
+        extends: as_texts(field(v, "extends"), "extends")?,
+        no_tty: as_flag(field(v, "no_tty"), "no_tty")?,
+        assert_installed: as_flag(field(v, "assert_lefthook_installed"), "assert_lefthook_installed")?,
+        skip_lfs: as_flag(field(v, "skip_lfs"), "skip_lfs")?,
+        no_auto_install: as_flag(field(v, "no_auto_install"), "no_auto_install")?,
+        non_git_hooks: as_flag(field(v, "install_non_git_hooks"), "install_non_git_hooks")?,
+        glob_matcher: as_text(field(v, "glob_matcher"), "glob_matcher")?,
+        remotes: remotes_of(v)?,
+        templates: as_env(field(v, "templates"), "templates")?,
+        ai: field(v, "ai"),
+        telemetry: field(v, "telemetry"),
+        hooks: move hooks,
+    }
+    if slot_fold(v, "source_dir") is .Some(i) { c.source_dir = as_text(v.items[i], "source_dir")? }
+    if slot_fold(v, "source_dir_local") is .Some(i) { c.source_dir_local = as_text(v.items[i], "source_dir_local")? }
+    c
+}
+
+// ---- back to plain values, for `dump` and the checksum ----
+
+priv fn put_text(mut v: Val, key: str, s: str) { if s.len() > 0 { set(mut v, key, text_val(s)) } }
+priv fn put_flag(mut v: Val, key: str, b: bool) { if b { set(mut v, key, flag_val(b)) } }
+priv fn put_texts(mut v: Val, key: str, items: Vec<str>) { if items.len() > 0 { set(mut v, key, texts_val(items)) } }
+priv fn put_any(mut v: Val, key: str, x: Val) { if x.kind != .Null { set(mut v, key, sorted(x, false)) } }
+priv fn put_pairs(mut v: Val, key: str, pairs: Vec<(str, str)>) {
+    if pairs.len() == 0 { return }
+    let m: Val = map_val()
+    for p in pairs { set(mut m, p.0, text_val(p.1)) }
+    set(mut v, key, move m)
+}
+
+/// The value with map names in order: Go sorts names in every format, yaml.v3 in its own way.
+pub fn sorted(v: Val, natural: bool) -> Val {
+    if v.kind == .List { return list_val([sorted(x, natural) for x in v.items]) }
+    if v.kind != .Map { return v.clone() }
+    let keys: Vec<str> = v.keys.clone()
+    if natural { keys.sort_by({ a, b => natural_order(a, b) }) } else { keys.sort() }
+    let out: Val = map_val()
+    for k in keys { set(mut out, k, sorted(get(v, k), natural)) }
+    out
+}
+
+@derive(Copy, Eq)
+priv enum Kin { Job, Command, Script }
+
+priv const JOB_KEYS: [str; 20] = ["name", "run", "script", "runner", "args", "root", "files", "fail_text", "timeout", "glob", "exclude", "tags", "file_types", "env", "interactive", "use_stdin", "stage_fixed", "skip", "only", "group"]
+priv const COMMAND_KEYS: [str; 16] = ["run", "files", "root", "fail_text", "timeout", "skip", "only", "tags", "file_types", "glob", "exclude", "env", "priority", "interactive", "use_stdin", "stage_fixed"]
+priv const SCRIPT_KEYS: [str; 12] = ["runner", "args", "skip", "only", "tags", "env", "priority", "fail_text", "timeout", "interactive", "use_stdin", "stage_fixed"]
+
+priv fn job_val(j: Job, kin: Kin) -> Val {
+    let v: Val = map_val()
+    put_text(mut v, "name", j.name)
+    put_text(mut v, "run", j.run)
+    put_text(mut v, "script", j.script)
+    put_text(mut v, "runner", j.runner)
+    put_text(mut v, "args", j.args)
+    put_text(mut v, "root", j.root)
+    put_text(mut v, "files", j.files)
+    put_text(mut v, "fail_text", j.fail_text)
+    if j.timeout != 0 { set(mut v, "timeout", span_val(j.timeout)) }
+    put_texts(mut v, "glob", j.glob)
+    put_texts(mut v, "exclude", j.exclude)
+    put_texts(mut v, "tags", j.tags)
+    put_texts(mut v, "file_types", j.file_types)
+    put_pairs(mut v, "env", j.env)
+    if j.priority != 0 { set(mut v, "priority", int_val(j.priority)) }
+    put_flag(mut v, "interactive", j.interactive)
+    put_flag(mut v, "use_stdin", j.use_stdin)
+    put_flag(mut v, "stage_fixed", j.stage_fixed)
+    put_any(mut v, "skip", j.skip)
+    put_any(mut v, "only", j.only)
+    if j.group is .Some(g) {
+        let m: Val = map_val()
+        put_text(mut m, "root", g.root)
+        put_flag(mut m, "parallel", g.parallel)
+        put_flag(mut m, "piped", g.piped)
+        set(mut m, "jobs", list_val([job_val(x, .Job) for x in g.jobs]))
+        set(mut v, "group", move m)
+    }
+    let out: Val = map_val()
+    // A command whose `run` is empty still prints it.
+    if kin == .Command && !has(v, "run") { set(mut out, "run", text_val("")) }
+    match kin {
+        .Job => for k in JOB_KEYS { if has(v, k) { set(mut out, k, get(v, k)) } },
+        .Command => for k in COMMAND_KEYS { if has(v, k) { set(mut out, k, get(v, k)) } },
+        .Script => for k in SCRIPT_KEYS { if has(v, k) { set(mut out, k, get(v, k)) } },
+    }
+    out
+}
+
+priv fn hook_val(h: Hook, natural: bool) -> Val {
+    let v: Val = map_val()
+    put_flag(mut v, "parallel", h.parallel)
+    put_flag(mut v, "piped", h.piped)
+    put_flag(mut v, "follow", h.follow)
+    put_text(mut v, "fail_on_changes", h.fail_on_changes)
+    if h.fail_on_changes_diff is .Some(b) { set(mut v, "fail_on_changes_diff", flag_val(b)) }
+    put_text(mut v, "files", h.files)
+    put_texts(mut v, "exclude_tags", h.exclude_tags)
+    put_texts(mut v, "exclude", h.exclude)
+    put_any(mut v, "skip", h.skip)
+    put_any(mut v, "only", h.only)
+    if h.setup.len() > 0 {
+        let steps: Vec<Val> = []
+        for s in h.setup { let m: Val = map_val(); put_text(mut m, "run", s); steps.push(move m) }
+        set(mut v, "setup", list_val(move steps))
+    }
+    if h.jobs.len() > 0 { set(mut v, "jobs", list_val([job_val(j, .Job) for j in h.jobs])) }
+    if h.commands.len() > 0 { set(mut v, "commands", by_name(h.commands, .Command, natural)) }
+    if h.scripts.len() > 0 { set(mut v, "scripts", by_name(h.scripts, .Script, natural)) }
+    v
+}
+
+priv fn by_name(jobs: Vec<Job>, kin: Kin, natural: bool) -> Val {
+    let list: Vec<Job> = jobs.clone()
+    if natural { list.sort_by({ a, b => natural_order(a.name, b.name) }) } else { list.sort_by({ a, b => std.Ord.cmp(a.name, b.name) }) }
+    let out: Val = map_val()
+    for j in list { set(mut out, j.name, job_val(j, kin)) }
+    out
+}
+
+/// The whole config, with settings left out when they are not set.
+pub fn config_val(c: Config, natural: bool) -> Val {
+    let v: Val = map_val()
+    put_text(mut v, "min_version", c.min_version)
+    put_text(mut v, "lefthook", c.lefthook)
+    if c.source_dir != ".lefthook" { put_text(mut v, "source_dir", c.source_dir) }
+    if c.source_dir_local != ".lefthook-local" { put_text(mut v, "source_dir_local", c.source_dir_local) }
+    put_text(mut v, "rc", c.rc)
+    put_any(mut v, "output", c.output)
+    put_any(mut v, "colors", c.colors)
+    put_texts(mut v, "extends", c.extends)
+    put_flag(mut v, "no_tty", c.no_tty)
+    put_flag(mut v, "assert_lefthook_installed", c.assert_installed)
+    put_flag(mut v, "skip_lfs", c.skip_lfs)
+    put_flag(mut v, "no_auto_install", c.no_auto_install)
+    put_flag(mut v, "install_non_git_hooks", c.non_git_hooks)
+    put_text(mut v, "glob_matcher", c.glob_matcher)
+    if c.remotes.len() > 0 {
+        let list: Vec<Val> = []
+        for r in c.remotes {
+            let m: Val = map_val()
+            put_text(mut m, "git_url", r.url)
+            put_text(mut m, "ref", r.ref)
+            put_texts(mut m, "configs", r.configs)
+            put_flag(mut m, "refetch", r.refetch)
+            put_text(mut m, "refetch_frequency", r.every)
+            list.push(move m)
+        }
+        set(mut v, "remotes", list_val(move list))
+    }
+    put_pairs(mut v, "templates", c.templates)
+    put_any(mut v, "ai", c.ai)
+    put_any(mut v, "telemetry", c.telemetry)
+    for h in c.hooks { set(mut v, h.name, hook_val(h, natural)) }
+    // Only the top level is sorted here: the parts below keep the order of their settings.
+    let keys: Vec<str> = v.keys.clone()
+    if natural { keys.sort_by({ a, b => natural_order(a, b) }) } else { keys.sort() }
+    let out: Val = map_val()
+    for k in keys { set(mut out, k, get(v, k)) }
+    out
+}
+
+/// The checksum lefthook itself would write for this config.
+pub fn config_sum(c: Config) -> str {
+    let json: str = ""
+    emit_json(config_val(c, false), false, 0, mut json)
+    let sum: [u8; 16] = std.crypto.md5(std.bytes.of_str(json).view_of())
+    std.enc.hex_str(sum)
+}

@@ -1,0 +1,397 @@
+/// Which command a job runs, and for which files.
+namespace bloodhook
+
+/// A file list that is read before the jobs start. An error only counts once a job asks for the list.
+pub struct Found { pub files: Vec<str> = [], pub error: str = "" }
+
+pub struct Options {
+    pub hook: str
+    pub git_args: Vec<str> = []
+    pub exclude: Vec<str> = []
+    pub files: Vec<str> = []
+    pub only_jobs: Vec<str> = []
+    pub only_tags: Vec<str> = []
+    pub source_dirs: Vec<str> = []
+    pub templates: Vec<(str, str)> = []
+    pub dialect: Dialect = .Loose
+    pub no_tty: bool = false
+    pub force: bool = false
+    pub skip_lfs: bool = false
+    pub no_stage_fixed: bool = false
+    pub fail_on_changes: bool = false
+    pub fail_on_changes_diff: bool = false
+}
+
+/// All that jobs read and none of them changes, so parallel jobs can share it.
+pub struct World {
+    pub repo: Repo
+    pub opts: Options
+    pub state: State
+    pub staged: Found
+    /// Staged files including deleted ones.
+    pub touched: Found
+    pub push: Found
+    pub all: Found
+    /// What Git sent to the hook, for jobs with `use_stdin`.
+    pub input: std.bytes.Bytes
+}
+
+/// Settings that groups hand down to their jobs.
+pub struct Scope {
+    pub follow: bool = false
+    pub glob: Vec<str> = []
+    pub tags: Vec<str> = []
+    pub exclude_tags: Vec<str> = []
+    pub names: Vec<str> = []
+    pub file_types: Vec<str> = []
+    pub exclude: Vec<str> = []
+    pub env: Vec<(str, str)> = []
+    pub root: str = ""
+    pub files: str = ""
+    pub only_jobs: Vec<str> = []
+}
+
+pub fn first_text(a: str, b: str) -> str { if a.len() > 0 { a.clone() } else { b.clone() } }
+
+/// `over` wins where both set a name.
+pub fn mix_env(base: Vec<(str, str)>, over: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(b.0.clone(), b.1.clone()) for b in base if !over.any({ o => o.0 == b.0 })]
+    for o in over { out.push((o.0.clone(), o.1.clone())) }
+    out
+}
+
+pub fn Scope.with_job(s: Scope, job: Job) -> Scope {
+    let n: Scope = s.clone()
+    n.glob.append_cloned(job.glob)
+    n.tags.append_cloned(job.tags)
+    n.file_types.append_cloned(job.file_types)
+    n.exclude.append_cloned(job.exclude)
+    n.root = first_text(job.root, s.root)
+    n.files = first_text(job.files, s.files)
+    n.env = mix_env(s.env, job.env)
+    // A group that is asked for by name runs all its jobs.
+    if job.group is .Some(_) && s.only_jobs.contains(job.name) { n.only_jobs = [] }
+    n
+}
+
+pub fn overlap(a: Vec<str>, b: Vec<str>) -> bool { a.any({ x => b.contains(x) }) }
+
+// ---- filters ----
+
+priv fn lower(s: str) -> str { std.text.lower(s) }
+
+priv fn by_glob(files: Vec<str>, globs: Vec<str>, d: Dialect) -> Vec<str> {
+    if !globs.any({ g => g.len() > 0 }) { return files.clone() }
+    let low: Vec<str> = [lower(f) for f in files]
+    let taken: Vec<bool> = [false for _ in files]
+    let out: Vec<str> = []
+    for g in globs {
+        if g == "" { continue }
+        let pattern: str = lower(g)
+        for i in 0..files.len() {
+            if !taken[i] && glob_match(pattern, low[i], d) { taken[i] = true; out.push(files[i].clone()) }
+        }
+    }
+    out
+}
+
+priv fn by_root(files: Vec<str>, root: str) -> Vec<str> {
+    let r: str = root[0..std.text.rskip_bytes(root, root.len(), { c => c == '/' })].clone()
+    if r == "" { return files.clone() }
+    let out: Vec<str> = []
+    for f in files {
+        if f == r || (f.len() > r.len() && std.text.starts_with(f, r) && (f.byte(r.len()) == '/' || f.byte(r.len()) == '\\')) { out.push(".${f[r.len()..f.len()]}") }
+    }
+    out
+}
+
+/// True for text: a byte order mark, or no control characters in the first 1024 bytes.
+pub fn looks_text(b: [u8]) -> bool {
+    let n: u64 = b.len
+    if n >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { return true }
+    if n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0xfe && b[3] == 0xff { return true }
+    if n >= 2 && ((b[0] == 0xfe && b[1] == 0xff) || (b[0] == 0xff && b[1] == 0xfe)) { return true }
+    for i in 0..n {
+        let c: u8 = b[i]
+        if c <= 8 || c == 11 || (c >= 14 && c <= 26) || (c >= 28 && c <= 31) { return false }
+    }
+    true
+}
+
+/// The first `max` bytes of a file.
+pub fn head_of(path: str, max: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ok: bool = try { let _ = std.sys.Fs.read_at(fd, 0, max, mut b)?; true } catch { _ => false }
+        std.sys.Fs.close(move fd)?
+        if ok { .Some(move b) } else { .None }
+    } catch { _ => .None }
+}
+
+priv fn type_ok(w: World, log: Log, file: str, root: str, types: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let path: str = if is_abs(file) { file.clone() } else { join(join(w.repo.root, root), file) }
+    let st: std.sys.Stat = try { std.sys.Fs.stat(path)? } catch { e => { log.error("Couldn't check file type of ${file}: lstat ${path}: ${e.kind}"); return false } }
+    let link: bool = st.kind == .Symlink
+    let exe: bool = (st.mode & 0o111) != 0
+    let mimes: Vec<str> = []
+    let ask_text: Option<bool> = .None
+    let both: bool = false
+    for t in types {
+        match t {
+            "symlink" => if !link { return false },
+            "not symlink" => if link { return false },
+            "executable" => if !exe || link { return false },
+            "not executable" => if exe && !link { return false },
+            "text" => { if ask_text is .Some(false) { both = true }; ask_text = .Some(true) },
+            "binary" => { if ask_text is .Some(true) { both = true }; ask_text = .Some(false) },
+            _ => if known_mime(t) { mimes.push(t.clone()) },
+        }
+    }
+    if ask_text is .Some(want) {
+        if st.kind != .File || both { return false }
+        let .Some(head) = head_of(path, 1024) else { log.error("Couldn't open file for content detecting: ${path}"); return false }
+        if looks_text(head.view_of()) != want { return false }
+    }
+    if mimes.len() > 0 {
+        if st.kind != .File { return false }
+        let .Some(head) = head_of(path, 3072) else { log.error("Couldn't check mime type of file ${file}"); return false }
+        let found: Vec<str> = mime_names(head.view_of())
+        if !mimes.any({ m => found.contains(bare_mime(m)) }) { return false }
+    }
+    true
+}
+
+pub fn World.filter(w: World, log: Log, files: Vec<str>, s: Scope) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
+    if files.len() == 0 { return [] }
+    let out: Vec<str> = by_glob(files, s.glob, w.opts.dialect)
+    if s.exclude.len() > 0 { out = [f.clone() for f in out if !s.exclude.any({ g => glob_match(g, f, w.opts.dialect) })] }
+    if s.root != "" { out = by_root(out, s.root) }
+    if s.file_types.len() > 0 {
+        for t in s.file_types {
+            match t {
+                "symlink" | "not symlink" | "executable" | "not executable" | "text" | "binary" => {},
+                _ => if !known_mime(t) { log.say(.Warn, ["Unknown filter type: ", t.clone()]) },
+            }
+        }
+        out = [f.clone() for f in out if type_ok(w, log, f, s.root, s.file_types)]
+    }
+    if log.level >= .Debug { log.debug_lines([("filtered [ ]: ", files.clone()), ("filtered [x]: ", out.clone())]) }
+    out
+}
+
+// ---- templates ----
+
+priv struct Part { key: str, items: Vec<str>, count: u64, files: bool }
+
+pub struct Template { parts: Vec<Part> = [] }
+
+/// One word for the shell, quoted only when it has to be.
+pub fn quote(s: str) -> str {
+    if s == "" { return "''" }
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        let safe: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '@' || c == '%' || c == '+' || c == '=' || c == ':' || c == ',' || c == '.' || c == '/' || c == '-'
+        if !safe { return "'${std.text.replace(s, "'", "'\"'\"'")}'" }
+    }
+    s.clone()
+}
+
+pub const STAGED: str = "{staged_files}"
+pub const PUSH: str = "{push_files}"
+pub const EVERY: str = "{all_files}"
+pub const FILES: str = "{files}"
+
+/// The unfiltered files behind a template.
+priv fn World.files_for(w: World, log: Log, key: str, s: Scope) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    if w.opts.files.len() > 0 { return w.opts.files.clone() }
+    if key == FILES { return w.repo.files_by(log, s.files, s.root)? }
+    let found: Found = if key == STAGED { w.staged.clone() } else if key == PUSH { w.push.clone() } else { w.all.clone() }
+    if found.error != "" { fail Fault { message: found.error } }
+    found.files
+}
+
+/// Finds the templates in `source` and what they stand for. `s` is missing for `setup`.
+pub fn World.discover(w: World, log: Log, source: str, name: str, s: Scope) -> Template needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let t: Template = Template {}
+    if !std.text.contains(source, "{") { return t }
+    for key in [STAGED, PUSH, EVERY, FILES] {
+        let n: u64 = std.text.count(source, key)
+        if n == 0 { continue }
+        let files: Vec<str> = try { w.files_for(log, key, s)? } catch { Fault { message } => fail Fault { message: "error replacing ${key}: ${message}" } }
+        t.parts.push(Part { key: key.clone(), items: w.filter(log, files, s), count: n, files: true })
+    }
+    let words: Vec<(str, str)> = [("{${p.0}}", p.1.clone()) for p in w.opts.templates if p.0 != "lefthook_job_name"]
+    if name != "" { words.push(("{lefthook_job_name}", quote(name))) }
+    let args: Vec<str> = [quote(a) for a in w.opts.git_args]
+    words.push(("{0}", std.text.join(args, " ")))
+    for i in 0..args.len() { words.push(("{${i + 1}}", args[i].clone())) }
+    for p in words {
+        let n: u64 = std.text.count(source, p.0)
+        if n > 0 { t.parts.push(Part { key: p.0.clone(), items: [p.1.clone()], count: n, files: false }) }
+    }
+    t
+}
+
+pub fn Template.has_empty(t: Template) -> bool { t.parts.any({ p => p.items.len() == 0 }) }
+
+priv fn Template.items(t: Template, key: str) -> Option<Vec<str>> {
+    for p in t.parts { if p.key == key { return .Some(p.items.clone()) } }
+    .None
+}
+
+/// Quotes around a template go away together with it.
+priv fn put_in(source: str, key: str, text: str) -> str {
+    let out: str = std.text.replace(source, "\"${key}\"", text)
+    out = std.text.replace(out, "'${key}'", text)
+    std.text.replace(out, key, text)
+}
+
+/// Fills in the templates, in more than one command when the files do not fit on one line.
+pub fn Template.fill(t: Template, log: Log, command: str, limit: u64) -> (Vec<str>, Vec<str>) needs { std.sys.Stdio } {
+    if t.parts.len() == 0 { return ([command.clone()], []) }
+    let files: Vec<str> = []
+    let count: u64 = 0
+    let room: u64 = limit
+    for p in t.parts {
+        count += p.count
+        room += p.count * p.key.len()
+        if p.files { files.append_cloned(p.items) }
+    }
+    room = if room > command.len() { (room - command.len()) / count } else { 0 }
+    let texts: Vec<Vec<str>> = [if p.files { [quote(i) for i in p.items if i.len() > 0] } else { p.items.clone() } for p in t.parts]
+    let at: Vec<u64> = [0u64 for _ in t.parts]
+    let out: Vec<str> = []
+    loop {
+        let done: u64 = 0
+        let line: str = command.clone()
+        for i in 0..t.parts.len() {
+            let from: u64 = at[i]
+            let to: u64 = from
+            let size: u64 = 0
+            while to < texts[i].len() {
+                size += texts[i][to].len() + (if to > from { 1 } else { 0 })
+                if size > room && to > from { break }
+                to += 1
+            }
+            // A list that is used up stays as it is for the commands that follow.
+            if to >= texts[i].len() { done += 1 } else { at[i] = to }
+            line = put_in(line, t.parts[i].key, std.text.join(texts[i][from..to].to_vec(), " "))
+        }
+        if log.level >= .Debug { log.say(.Debug, ["[lefthook] job: ", line.clone()]) }
+        out.push(move line)
+        if done >= t.parts.len() { break }
+    }
+    (out, files)
+}
+
+// ---- commands ----
+
+pub enum Built {
+    Run { commands: Vec<str>, files: Vec<str> },
+    Skip { reason: str },
+    Broken { text: str },
+}
+
+priv const NO_FILES: str = "no matching files"
+
+pub fn World.build(w: World, log: Log, job: Job, name: str, s: Scope) -> Built needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+    try { if job.run != "" { w.build_command(log, job, name, s)? } else { w.build_script(log, job, name, s)? } } catch { Fault { message } => .Broken { text: message } }
+}
+
+priv fn World.build_command(w: World, log: Log, job: Job, name: str, s: Scope) -> Built needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    if std.text.contains(job.run, STAGED) && std.text.contains(job.run, PUSH) { return .Broken { text: "one of your runners contains incompatible file types" } }
+    let command: str = "${job.run} ${job.args}"
+    let t: Template = w.discover(log, command, name, s)?
+    let force: bool = w.opts.force
+    if !force && t.has_empty() { return .Skip { reason: NO_FILES } }
+    if !force && s.files != "" && t.items(FILES) is .None {
+        if w.filter(log, w.files_for(log, FILES, s)?, s).len() == 0 { return .Skip { reason: NO_FILES } }
+    }
+    let (commands, files): (Vec<str>, Vec<str>) = t.fill(log, command, max_line())
+    if force || files.len() > 0 { return .Run { commands: move commands, files: move files } }
+    if w.opts.hook == "pre-commit" {
+        let found: Vec<str> = if t.items(STAGED) is .Some(f) { f.clone() } else { w.filter(log, w.files_for(log, STAGED, s)?, s) }
+        if found.len() == 0 {
+            if w.touched.error != "" { fail Fault { message: w.touched.error.clone() } }
+            if w.filter(log, w.touched.files, s).len() == 0 { return .Skip { reason: "no matching staged files" } }
+        }
+    }
+    if w.opts.hook == "pre-push" {
+        let found: Vec<str> = if t.items(PUSH) is .Some(f) { f.clone() } else { w.filter(log, w.files_for(log, PUSH, s)?, s) }
+        if found.len() == 0 { return .Skip { reason: "no matching push files" } }
+    }
+    .Run { commands: move commands, files: move files }
+}
+
+pub fn chmod(path: str, mode: u32) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    let bad: Option<std.sys.IoError> = try { std.sys.set_file_mode(fd, mode)?; .None } catch { e => .Some(e) }
+    std.sys.Fs.close(move fd)?
+    if move bad is .Some(e) { fail e }
+}
+
+priv fn World.build_script(w: World, log: Log, job: Job, name: str, s: Scope) -> Built needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let t: Template = if job.args != "" { w.discover(log, job.args, name, s)? } else { Template {} }
+    if !w.opts.force && t.has_empty() { return .Skip { reason: NO_FILES } }
+    let out: Vec<str> = []
+    let seen: bool = false
+    for dir in w.opts.source_dirs {
+        let path: str = join(join(dir, w.opts.hook), job.script)
+        let .Some(kind) = kind_of(path) else {
+            if log.level >= .Debug { log.debug("[lefthook] script doesn't exist: ${path}") }
+            continue
+        }
+        seen = true
+        if kind != .File {
+            log.debug("[lefthook] script '${path}' is not a regular file, skipping")
+            return .Skip { reason: "script files is not a regular file" }
+        }
+        let mode: u16 = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.mode } catch { _ => 0o111 }
+        if (mode & 0o111) == 0 {
+            try { chmod(path, 0o751)? } catch { e => { log.error("Couldn't change file mode to make file executable: ${e.kind}"); fail Fault { message: "chmod ${path}: ${e.kind}" } } }
+        }
+        let words: Vec<str> = []
+        if job.runner != "" { words.push(job.runner.clone()) }
+        words.push(quote(path))
+        if job.args != "" {
+            words.push(job.args.clone())
+            let (lines, _): (Vec<str>, Vec<str>) = t.fill(log, std.text.join(words, " "), max_line())
+            out.append_cloned(lines)
+        } else {
+            for a in w.opts.git_args { words.push(quote(a)) }
+            out.push(std.text.join(words, " "))
+        }
+    }
+    if !seen { return .Broken { text: "script does not exist: ${job.script}" } }
+    .Run { commands: move out, files: [] }
+}
+
+// ---- skip and only ----
+
+/// True when `v` (a `skip` or `only` setting) applies now.
+priv fn World.applies(w: World, log: Log, v: Val) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    match v.kind {
+        .Bool => v.n != 0,
+        .Str => v.s == w.state.name,
+        .List => v.items.any({ x => w.applies_item(log, x) }),
+        _ => false,
+    }
+}
+
+priv fn World.applies_item(w: World, log: Log, x: Val) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    if x.kind == .Str { return x.s == w.state.name }
+    if x.kind != .Map { return false }
+    if text_of(x, "ref") is .Some(ref) { if ref == w.state.branch || glob_match(ref, w.state.branch, .Loose) { return true } }
+    if text_of(x, "run") is .Some(run) {
+        if run == "" { return false }
+        let ok: bool = try { let _ = output(log, "", ["sh", "-c", run.clone()], How { quiet: true })?; true } catch { _ => false }
+        if log.level >= .Debug { log.debug_lines([("skip/only: ", [run.clone()]), ("result:    ", ["${ok}"])]) }
+        return ok
+    }
+    false
+}
+
+pub fn World.skipped(w: World, log: Log, skip: Val, only: Val) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    (skip.kind != .Null && w.applies(log, skip)) || (only.kind != .Null && !w.applies(log, only))
+}

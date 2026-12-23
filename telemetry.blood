@@ -1,0 +1,158 @@
+/// Opt-in OpenTelemetry metrics, sent once at the end of a run as OTLP over HTTP in JSON.
+namespace bloodhook
+
+priv const BOUNDS: [f64; 15] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0]
+
+priv struct Point { name: str, outcome: str, count: u64 = 0, sum: f64 = 0.0, min: f64 = 0.0, max: f64 = 0.0, buckets: Vec<u64> }
+
+pub fn metrics_on(log: Log, c: Config) -> bool {
+    if std.text.lower(std.text.trim(log.env("OTEL_SDK_DISABLED"))) == "true" { return false }
+    match std.text.lower(std.text.trim(log.env("LEFTHOOK_OTEL_METRICS"))) {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        _ => try { as_flag(get(c.telemetry, "metrics"), "metrics")? } catch { _ => false },
+    }
+}
+
+priv fn note(log: Log, s: str) needs { std.sys.Stdio } { log.debug("[lefthook] telemetry: ${s}") }
+
+priv fn put(mut list: Vec<Point>, name: str, outcome: str, ns: i64) {
+    let s: f64 = ns.to_f64() / 1000000000.0
+    let at: u64 = list.len()
+    for i in 0..list.len() { if list[i].name == name && list[i].outcome == outcome { at = i } }
+    if at == list.len() { list.push(Point { name: name.clone(), outcome: outcome.clone(), min: s, max: s, buckets: [0u64 for _ in 0..16] }) }
+    list[at].count += 1
+    list[at].sum += s
+    if s < list[at].min { list[at].min = s }
+    if s > list[at].max { list[at].max = s }
+    let b: u64 = 0
+    while b < 15 && s > BOUNDS[b] { b += 1 }
+    list[at].buckets[b] += 1
+}
+
+priv fn jobs_into(results: Vec<Res>, prefix: str, broken: bool, mut list: Vec<Point>) {
+    for r in results {
+        let name: str = if prefix == "" { r.name.clone() } else { "${prefix}/${r.name}" }
+        if r.sub is .Some(sub) { if sub.len() > 0 { jobs_into(sub, name, broken, mut list); continue } }
+        match r.status { .Skipped => {}, .Passed => put(mut list, name, "success", r.ns), .Failed => put(mut list, name, if broken { "interrupted" } else { "failure" }, r.ns) }
+    }
+}
+
+priv fn float_val(f: f64) -> Val { Val { kind: .Float, f: f } }
+priv fn pair(key: str, value: str) -> Val {
+    let v: Val = map_val(); set(mut v, "stringValue", text_val(value))
+    let p: Val = map_val(); set(mut p, "key", text_val(key)); set(mut p, "value", move v)
+    p
+}
+
+priv fn metric(name: str, about: str, hook: str, points: Vec<Point>, jobs: bool, from: i64, now: i64, kind: i64) -> Val {
+    let list: Vec<Val> = []
+    for p in points {
+        let attrs: Vec<Val> = [pair("lefthook.hook.name", hook)]
+        if jobs { attrs.push(pair("lefthook.job.name", p.name)) }
+        attrs.push(pair("lefthook.outcome", p.outcome))
+        let v: Val = map_val()
+        set(mut v, "attributes", list_val(move attrs))
+        set(mut v, "startTimeUnixNano", text_val("${from}"))
+        set(mut v, "timeUnixNano", text_val("${now}"))
+        set(mut v, "count", text_val("${p.count}"))
+        set(mut v, "sum", float_val(p.sum)); set(mut v, "min", float_val(p.min)); set(mut v, "max", float_val(p.max))
+        set(mut v, "bucketCounts", texts_val(["${b}" for b in p.buckets]))
+        set(mut v, "explicitBounds", list_val([float_val(BOUNDS[i]) for i in 0..15]))
+        list.push(move v)
+    }
+    let h: Val = map_val()
+    set(mut h, "aggregationTemporality", int_val(kind))
+    set(mut h, "dataPoints", list_val(move list))
+    let m: Val = map_val()
+    set(mut m, "name", text_val(name)); set(mut m, "description", text_val(about)); set(mut m, "unit", text_val("s")); set(mut m, "histogram", move h)
+    m
+}
+
+/// Undoes `%41`. `.None` for a broken one.
+priv fn unescape(s: str) -> Option<str> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '%' { out.push(s.byte(i)); i += 1; continue }
+        if i + 2 >= s.len() { return .None }
+        let .Some(a) = std.enc.hex_nibble(s.byte(i + 1)) else { return .None }
+        let .Some(b) = std.enc.hex_nibble(s.byte(i + 2)) else { return .None }
+        out.push(a * 16 + b)
+        i += 3
+    }
+    try { .Some(out.to_str()?) } catch { _ => .None }
+}
+
+priv fn pairs(log: Log, raw: str) -> Vec<(str, str)> needs { std.sys.Stdio } {
+    let out: Vec<(str, str)> = []
+    for item in std.text.split(raw, ",") {
+        if std.text.trim(item) == "" { continue }
+        let (k, v): (str, str) = try { let p = std.text.split_once(item, "=")?; (std.text.trim(p.before), std.text.trim(p.after)) } catch { _ => ("", "") }
+        if k == "" { note(log, "ignoring malformed pair \"${item}\""); continue }
+        if unescape(v) is .Some(value) { out.push((k, value.clone())) } else { note(log, "ignoring pair \"${k}\": invalid URL escape") }
+    }
+    out
+}
+
+priv fn first_env(log: Log, a: str, b: str) -> str { if std.text.trim(log.env(a)) != "" { log.env(a) } else { log.env(b) } }
+
+priv fn curl_text(s: str) -> str { std.text.replace(std.text.replace(std.text.replace(std.text.replace(s, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n"), "\r", "\\r") }
+
+/// Sends the metrics of one hook. `from` is the wall clock at the start. Trouble only shows in the debug log.
+pub fn send_metrics(log: Log, hook: str, results: Vec<Res>, ns: i64, from: i64, failed: bool, broken: bool)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Stdio }
+{
+    let url: str = std.text.trim(log.env("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"))
+    if url == "" {
+        url = std.text.trim(log.env("OTEL_EXPORTER_OTLP_ENDPOINT"))
+        if url == "" { url = "http://localhost:4318" }
+        if std.text.ends_with(url, "/") { url = url[0..url.len() - 1].clone() }
+        url.push("/v1/metrics")
+    }
+    if !std.text.starts_with(url, "http://") && !std.text.starts_with(url, "https://") { note(log, "OTLP metrics endpoint \"${url}\": scheme must be http or https"); return }
+    let outcome: str = if broken { "interrupted" } else if failed { "failure" } else if results.any({ r => r.status != .Skipped }) { "success" } else { "skip" }
+    let hooks: Vec<Point> = []
+    if outcome != "skip" { put(mut hooks, hook, outcome, ns) }
+    let jobs: Vec<Point> = []
+    jobs_into(results, "", broken, mut jobs)
+    if hooks.len() + jobs.len() == 0 { return }
+    let now: i64 = std.sys.Clock.wall().ns
+    let kind: i64 = if std.text.lower(std.text.trim(log.env("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"))) == "cumulative" { 2 } else { 1 }
+    let list: Vec<Val> = []
+    if hooks.len() > 0 { list.push(metric("lefthook.hook.duration", "Duration of a lefthook hook run.", hook, hooks, false, from, now, kind)) }
+    if jobs.len() > 0 { list.push(metric("lefthook.job.duration", "Duration of a lefthook job run. Skipped jobs are not recorded.", hook, jobs, true, from, now, kind)) }
+    let attrs: Vec<(str, str)> = mix_env([("service.name", "lefthook"), ("service.version", VERSION)], pairs(log, log.env("OTEL_RESOURCE_ATTRIBUTES")))
+    let service: str = std.text.trim(log.env("OTEL_SERVICE_NAME"))
+    if service != "" { attrs = mix_env(attrs, [("service.name", service)]) }
+    let scope_: Val = map_val(); set(mut scope_, "name", text_val("github.com/evilmartians/lefthook")); set(mut scope_, "version", text_val(VERSION))
+    let part: Val = map_val(); set(mut part, "scope", move scope_); set(mut part, "metrics", list_val(move list))
+    let resource: Val = map_val(); set(mut resource, "attributes", list_val([pair(a.0, a.1) for a in attrs]))
+    let whole: Val = map_val(); set(mut whole, "resource", move resource); set(mut whole, "scopeMetrics", list_val([move part]))
+    let top: Val = map_val(); set(mut top, "resourceMetrics", list_val([move whole]))
+    let body: str = ""
+    emit_json(top, false, 0, mut body)
+
+    let limit: i64 = 2000
+    let asked: str = first_env(log, "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_TIMEOUT")
+    if asked != "" {
+        let ms: i64 = try { std.text.parse_i64(std.text.trim(asked))? } catch { _ => 0 }
+        if ms <= 0 { note(log, "ignoring invalid OTLP timeout \"${asked}\"") } else if ms < limit { limit = ms }
+    }
+    // shortcut: curl does the sending, so bloodhook needs no TLS of its own; without curl nothing is sent.
+    // Its settings go through stdin because headers may hold a key that others could read from the process list.
+    let conf: str = "url = \"${curl_text(url)}\"\nsilent\nshow-error\nmax-time = ${std.text.fmt_f64_fixed(limit.to_f64() / 1000.0, 3)}\nwrite-out = \"%{http_code}\"\noutput = \"/dev/null\"\n"
+    for h in pairs(log, first_env(log, "OTEL_EXPORTER_OTLP_METRICS_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS")) { conf.push("header = \"${curl_text(h.0)}: ${curl_text(h.1)}\"\n") }
+    conf.push("header = \"Content-Type: application/json\"\nuser-agent = \"lefthook/${VERSION}\"\ndata-raw = \"${curl_text(body)}\"\n")
+    let cmd: std.sys.Command = std.sys.command("curl")
+    cmd.args = ["--disable", "--config", "-"]
+    cmd.env = .Some(log.child_env([], []))
+    let bad: str = try {
+        let c: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+        try { c.write_all(std.bytes.of_str(conf).view_of())? } catch { _ => {} }
+        c.close_stdin()
+        let o: std.sys.Output = c.close()?
+        if o.status == (std.sys.Exit.Code { code: 0 }) { if std.text.starts_with(o.stdout, "2") { "" } else { "HTTP ${o.stdout}" } } else { std.text.trim(o.stderr) }
+    } catch { e => "curl: ${e.kind}" }
+    if bad != "" { note(log, "export telemetry to ${url}: ${bad}") }
+}

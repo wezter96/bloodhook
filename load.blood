@@ -1,0 +1,150 @@
+/// Finds the config files and makes one config out of them.
+namespace bloodhook
+
+pub struct Missing { message: str }
+
+/// The main config, and all that is put over it: extends, remotes and the local config.
+pub struct Raw { pub main: Val, pub second: Val }
+
+pub const MAIN_NAMES: [str; 3] = ["lefthook", ".lefthook", ".config/lefthook"]
+pub const LOCAL_NAMES: [str; 3] = ["lefthook-local", ".lefthook-local", ".config/lefthook-local"]
+pub const EXTENSIONS: [str; 5] = [".yml", ".yaml", ".json", ".jsonc", ".toml"]
+
+priv fn known_ext(ext: str) -> bool { for e in EXTENSIONS { if e == ext { return true } }; false }
+
+priv fn read_file(path: str) -> Val needs { std.sys.Fs } fails { Fault } {
+    let source: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.Malformed { .. } => fail Fault { message: "${path} is not valid UTF-8" },
+        std.sys.IoError { kind, .. } => fail Fault { message: "open failed: ${path}: ${kind}" },
+    }
+    try { read_config(source, ext_of(path))? } catch { Fault { message } => fail Fault { message: "${path}: ${message}" } }
+}
+
+priv fn first_of(root: str, names: [str; 3]) -> Option<str> needs { std.sys.Fs } {
+    for ext in EXTENSIONS { for name in names { let p: str = join(root, "${name}${ext}"); if present(p) { return .Some(p) } } }
+    .None
+}
+
+/// The main config file, `.None` when only a local config exists.
+priv fn main_path(root: str, log: Log) -> Option<str> needs { std.sys.Fs } fails { Missing } {
+    let over: str = log.env("LEFTHOOK_CONFIG")
+    if over != "" {
+        let p: str = if is_abs(over) { over } else { join(root, over) }
+        if !present(p) { fail Missing { message: "Config file \"${p}\" not found!" } }
+        return .Some(p)
+    }
+    if first_of(root, MAIN_NAMES) is .Some(p) { return .Some(p.clone()) }
+    if first_of(root, LOCAL_NAMES) is .None { fail Missing { message: "No config files with names [\"lefthook\" \".lefthook\" \".config/lefthook\"] have been found in \"${root}\"" } }
+    .None
+}
+
+priv fn extend(mut k: Val, root: str, extends: Vec<str>, mut seen: Vec<str>) needs { std.sys.Fs } fails { Fault } {
+    for e in extends {
+        for path in glob_files(if is_abs(e) { e.clone() } else { join(root, e) }) {
+            if seen.contains(path) { fail Fault { message: "possible recursion in extends: path ${path} is specified multiple times" } }
+            seen.push(path.clone())
+            if !known_ext(ext_of(path)) { fail bad_ext(path) }
+            let more: Val = read_file(path)?
+            let deeper: Vec<str> = texts(more, "extends")
+            extend(mut more, root, deeper, mut seen)?
+            merge_config(more, mut k)
+        }
+    }
+}
+
+priv fn bad_ext(path: str) -> Fault { Fault { message: "can't parse config '${path}', file has unsupported or no extension\nhint: rename ${path} to ${path}.yml" } }
+
+priv fn add_remotes(repo: Repo, log: Log, mut k: Val, remotes: Vec<Remote>) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    for r in remotes {
+        if r.url == "" { continue }
+        let names: Vec<str> = if r.configs.len() == 0 { ["lefthook.yml"] } else { r.configs.clone() }
+        for name in names {
+            let path: str = join(repo.remote_dir(r.url, r.ref), name)
+            if log.level >= .Debug { log.debug("Merging remote config: ${r.url}: ${path}") }
+            if !present(path) { continue }
+            if !known_ext(ext_of(path)) { fail bad_ext(path) }
+            merge_config(read_file(path)?, mut k)
+            let more: Vec<str> = texts(k, "extends")
+            extend(mut k, dir_name(path), more, mut [])?
+        }
+        set(mut k, "extends", list_val([]))
+    }
+}
+
+pub fn load_second(repo: Repo, log: Log, main: Val) -> Val needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let k: Val = map_val()
+    let extends: Vec<str> = texts(main, "extends")
+    extend(mut k, repo.root, extends, mut [])?
+    if texts(k, "extends") != extends { let _ = cut(mut k, "extends") }
+    add_remotes(repo, log, mut k, remotes_of(main)?)?
+    // A remote config must not choose which program runs.
+    let _ = cut(mut k, "lefthook")
+    let .Some(path) = first_of(repo.root, LOCAL_NAMES) else { return k }
+    log.say(.Debug, ["loading config: ", path.clone()])
+    merge_config(read_file(path)?, mut k)
+    let local: Vec<str> = texts(k, "extends")
+    if local != extends { extend(mut k, repo.root, local, mut [])? }
+    k
+}
+
+pub fn load_raw(repo: Repo, log: Log) -> Raw needs { std.sys.Fs, std.sys.Stdio } fails { Fault, Missing } {
+    let main: Val = map_val()
+    if main_path(repo.root, log)? is .Some(path) {
+        log.say(.Debug, ["loading config: ", path.clone()])
+        main = read_file(path)?
+    }
+    let second: Val = load_second(repo, log, main)?
+    Raw { main: move main, second: move second }
+}
+
+/// Puts the changes over one hook. `{cmd}` stands for the command that was there before.
+priv fn mix_hook(move hook: Val, over: Val) -> Val {
+    if hook.kind != .Map { hook = map_val() }
+    let before: Val = get(hook, "commands")
+    let jobs: Vec<Val> = merge_jobs(list_of(over, "jobs"), list_of(hook, "jobs"))
+    let setup: Vec<Val> = list_of(over, "setup")
+    setup.append_cloned(list_of(hook, "setup"))
+    if over.kind == .Map { merge(over, mut hook) }
+    if before.kind == .Map && before.items.any({ c => text_of(c, "run") is .Some(_) }) {
+        let now: Val = get(hook, "commands")
+        for i in 0..now.keys.len() {
+            if text_of(now.items[i], "run") is .Some(run) {
+                if std.text.contains(run, "{cmd}") {
+                    set(mut now.items[i], "run", text_val(std.text.replace(run, "{cmd}", text_of(get(before, now.keys[i]), "run") ?? "")))
+                }
+            }
+        }
+        set(mut hook, "commands", move now)
+    }
+    if jobs.len() > 0 { set(mut hook, "jobs", list_val(move jobs)) }
+    if setup.len() > 0 { set(mut hook, "setup", list_val(move setup)) }
+    hook
+}
+
+/// A setting that is not a Git hook but looks like one.
+priv fn looks_hook(name: str, v: Val) -> bool {
+    !std.text.contains(name, ".") && v.kind == .Map && v.keys.any({ k => std.text.starts_with(k, "scripts") || std.text.starts_with(k, "commands") || std.text.starts_with(k, "jobs") })
+}
+
+pub fn build_config(mut log: Log, move raw: Raw) -> Config needs { std.sys.Stdio } fails { Fault } {
+    let names: Vec<str> = []
+    for v in [raw.main.clone(), raw.second.clone()] {
+        for i in 0..v.keys.len() {
+            if !names.contains(v.keys[i]) && (known_hook(v.keys[i]) || looks_hook(v.keys[i], v.items[i])) { names.push(v.keys[i].clone()) }
+        }
+    }
+    let tags: str = log.env("LEFTHOOK_EXCLUDE")
+    let hooks: Vec<Hook> = []
+    for name in names {
+        let base: Val = cut(mut raw.main, name)
+        let h: Hook = try { hook_of(mix_hook(move base, cut(mut raw.second, name)), name)? } catch { Fault { message } => fail Fault { message: "${name}: ${message}" } }
+        if tags != "" { h.exclude_tags.append_cloned(std.text.split(tags, ",")) }
+        hooks.push(move h)
+    }
+    merge(raw.second, mut raw.main)
+    let c: Config = config_of(raw.main, move hooks)?
+    log.use_colors(c.colors)
+    c
+}
+
+pub fn load_config(repo: Repo, mut log: Log) -> Config needs { std.sys.Fs, std.sys.Stdio } fails { Fault, Missing } { build_config(mut log, load_raw(repo, log)?)? }

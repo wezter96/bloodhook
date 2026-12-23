@@ -1,0 +1,13 @@
+/// A Git hook runner with the features of lefthook 2.3.3.
+Package {
+    name: "bloodhook"
+    version: "0.0.1"
+    src: "."
+    entry: "bloodhook.main"
+    ffi: Ffi { symbols: ["signal"] }
+    deps: [
+        Dep { name: "yaml", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

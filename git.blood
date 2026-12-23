@@ -1,0 +1,410 @@
+/// Git: where the repository is and what changed in it.
+namespace bloodhook
+
+pub struct Repo {
+    pub root: str
+    /// The Git folder of this worktree.
+    pub git: str
+    pub info: str
+    pub worktree: bool
+}
+
+pub struct Change { pub path: str, pub x: u8, pub y: u8 }
+
+/// `KEY=VALUE` for a child: our own environment with `more` over it and names starting with one of `drop` left out.
+pub fn Log.child_env(log: Log, more: Vec<(str, str)>, drop: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["${v.0}=${v.1}" for v in log.vars if !more.any({ m => m.0 == v.0 }) && !drop.any({ d => std.text.starts_with(v.0, d) })]
+    for m in more { out.push("${m.0}=${m.1}") }
+    out
+}
+
+pub fn Log.has_env(log: Log, name: str) -> bool { log.vars.any({ v => v.0 == name }) }
+
+pub fn Log.env(log: Log, name: str) -> str {
+    for v in log.vars { if v.0 == name { return v.1.clone() } }
+    ""
+}
+
+/// The program a name stands for on `PATH`.
+pub fn Log.which(log: Log, name: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in std.text.split(log.env("PATH"), ":") {
+        let path: str = "${if dir == "" { "." } else { dir }}/${name}"
+        let ok: bool = try { let s: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?; s.kind == .File && (s.mode & 0o111) != 0 } catch { _ => false }
+        if ok { return .Some(path) }
+    }
+    .None
+}
+
+/// Our own path as we were started. Links stay: a package manager moves what is behind them.
+pub fn Log.own_path(log: Log) -> str needs { std.sys.Fs, std.sys.FsSys, std.sys.Process } {
+    if is_abs(log.arg0) { return log.arg0.clone() }
+    if std.text.contains(log.arg0, "/") {
+        try { return clean(join(std.sys.cwd()?, log.arg0)) } catch { _ => {} }
+    } else if log.which(log.arg0) is .Some(p) {
+        if is_abs(p) { return p }
+    }
+    try { std.sys.Process.self_path()? } catch { _ => "" }
+}
+
+pub fn exit_text(e: std.sys.Exit) -> str {
+    match e {
+        .Code { code } => "exit status ${code}",
+        .Signal { number } => match number { 9 => "signal: killed", 15 => "signal: terminated", 2 => "signal: interrupt", 1 => "signal: hangup", 13 => "signal: broken pipe", 6 => "signal: abort trap", 11 => "signal: segmentation fault", n => "signal: signal ${n}" },
+        .Unknown => "exit status unknown",
+    }
+}
+
+@derive(Copy)
+pub struct How {
+    /// Print a failure only in the debug log.
+    pub quiet: bool = false
+    /// Forget the Git variables of the hook we run in.
+    pub fresh: bool = false
+}
+
+/// Runs a command in `dir` and gives back all it printed.
+pub fn output(log: Log, dir: str, words: Vec<str>, how: How) -> str needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let cmd: std.sys.Command = std.sys.command(words[0])
+    cmd.args = words[1..words.len()].to_vec()
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(log.child_env([("LEFTHOOK", "0")], if how.fresh { ["GIT_DIR", "GIT_INDEX_FILE"] } else { [] }))
+    let r: std.sys.BytesOutput = try { std.sys.run_bytes(cmd, 0)? } catch { std.sys.IoError { kind, .. } => fail Fault { message: "exec: \"${words[0]}\": ${kind}" } }
+    if r.truncated { fail Fault { message: "output of ${words[0]} is too long" } }
+    let ok: bool = r.status == (std.sys.Exit.Code { code: 0 })
+    let line: str = if log.level >= .Debug || !ok { std.text.join(words, " ") } else { "" }
+    let out: str = try { std.text.from_utf8_slice(r.stdout.view_of())? } catch { _ => fail Fault { message: "a file name is not valid UTF-8, which bloodhook cannot handle" } }
+    if log.level >= .Debug { log.debug_lines([("git: ", [line.clone()]), ("out: ", std.text.split(std.text.trim(out), "\n"))]) }
+    if ok { return out }
+    let err: str = std.text.from_utf8_lossy(r.stderr.view_of())
+    if err != "" {
+        let b: str = "> "
+        add_lines(mut b, "> ", "", [line])
+        add_lines(mut b, "> ", "", std.text.split(std.text.trim(err), "\n"))
+        log.say(if how.quiet { .Debug } else { .Error }, [b])
+    }
+    fail Fault { message: exit_text(r.status) }
+}
+
+pub fn Repo.run(repo: Repo, log: Log, words: Vec<str>) -> str needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    output(log, repo.root, words, How {})?
+}
+
+/// The command once per group of arguments that fits on a command line.
+pub fn Repo.run_all(repo: Repo, log: Log, words: Vec<str>, files: Vec<str>) -> str needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let out: str = ""
+    let i: u64 = 0
+    while i < files.len() {
+        let line: Vec<str> = words.clone()
+        let size: u64 = 0
+        while i < files.len() && (size == 0 || size + files[i].len() <= max_line()) {
+            size += files[i].len() + 1
+            line.push(files[i].clone())
+            i += 1
+        }
+        let more: str = try { repo.run(log, line)? } catch { Fault { message } => fail Fault { message: "error in batch 0: ${message}" } }
+        out.push(std.text.trim_end(more))
+        out.push("\n")
+    }
+    std.text.trim_end(out)
+}
+
+/// The longest command line lefthook allows itself.
+pub fn max_line() -> u64 { if std.os.target() is .Linux { 130000 } else { 260000 } }
+
+/// True when the file or folder belongs to us, so that its settings are safe to follow.
+priv fn ours(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        let ok: bool = try { std.os.current_euid() == .Some(std.sys.stat_uid(fd.fstat()?)) } catch { _ => false }
+        std.sys.Fs.close(move fd)?
+        ok
+    } catch { _ => false }
+}
+
+/// The plain case, a `.git` folder of our own with nothing unusual, without starting Git.
+priv fn find_simple(log: Log) -> Option<Repo> needs { std.sys.Fs, std.sys.FsSys, std.os.Libc } {
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CONFIG", "GIT_CONFIG_COUNT"] {
+        if log.has_env(name) { return .None }
+    }
+    if std.text.contains(std.text.lower(log.env("GIT_CONFIG_PARAMETERS")), "core.") { return .None }
+    let dir: str = try { std.sys.cwd()? } catch { _ => return .None }
+    loop {
+        let git: str = join(dir, ".git")
+        if try { std.sys.Fs.exists(git)? } catch { _ => return .None } {
+            let config: str = try { std.text.lower(std.sys.Fs.read_text("${git}/config")?) } catch { _ => return .None }
+            if std.text.contains(config, "worktree") || std.text.contains(config, "include") || !std.text.contains(config, "bare = false") { return .None }
+            if !present("${git}/HEAD") || !present("${git}/objects") || !ours("${git}/HEAD") || !ours("${git}/config") { return .None }
+            return .Some(Repo { root: move dir, info: "${git}/info", git: move git, worktree: false })
+        }
+        // A bare repository or the inside of a Git folder: leave that to Git.
+        if present("${dir}/HEAD") || dir == "/" { return .None }
+        dir = dir_name(dir)
+    }
+}
+
+pub fn Repo.find(log: Log) -> Repo needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let repo: Repo = if find_simple(log) is .Some(r) { r.clone() } else {
+        let p: Vec<str> = std.text.split(std.text.trim(output(log, "", ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "info", "--git-dir", "--git-common-dir"], How {})?), "\n")
+        if p.len() != 4 { fail Fault { message: "unexpected answer from git rev-parse" } }
+        Repo { root: p[0].clone(), info: clean(p[1]), git: p[2].clone(), worktree: p[2] != p[3] }
+    }
+    if !present(repo.info) { try { std.sys.Fs.create_dir_mode(repo.info, 0o775)? } catch { e => fail Fault { message: "mkdir ${repo.info}: ${e.kind}" } } }
+    repo
+}
+
+/// Where Git looks for hook files now.
+pub fn Repo.hooks_dir(repo: Repo, log: Log) -> str needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    std.text.trim(repo.run(log, ["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"])?)
+}
+
+priv fn conflict(x: u8, y: u8) -> bool { x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') }
+
+pub fn parse_status(raw: str) -> Vec<Change> {
+    let out: Vec<Change> = []
+    let skip: bool = false
+    for item in std.text.split(raw, "\0") {
+        if skip { skip = false; continue }
+        if item.len() < 4 || item.byte(2) != ' ' { continue }
+        let x: u8 = item.byte(0)
+        let y: u8 = item.byte(1)
+        // After a rename or copy comes the old name.
+        if x == 'R' || x == 'C' || y == 'R' || y == 'C' { skip = true }
+        out.push(Change { path: item[3..item.len()].clone(), x: x, y: y })
+    }
+    out
+}
+
+/// One `git status` answers all questions lefthook asks with four Git commands.
+pub fn Repo.status(repo: Repo, log: Log, untracked: bool) -> Vec<Change> needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let words: Vec<str> = ["git", "--no-optional-locks", "status", "--short", "--porcelain", "-z"]
+    if !untracked { words.push("--untracked-files=no") }
+    parse_status(repo.run(log, words)?)
+}
+
+pub fn staged(changes: Vec<Change>, deleted: bool) -> Vec<str> {
+    [c.path.clone() for c in changes if !conflict(c.x, c.y) && (c.x == 'A' || c.x == 'C' || c.x == 'M' || c.x == 'R' || (deleted && c.x == 'D'))]
+}
+
+/// Files with a staged and an unstaged part.
+pub fn partly(changes: Vec<Change>) -> Vec<str> {
+    [c.path.clone() for c in changes if c.x != ' ' && c.x != '?' && c.y != ' ' && c.y != '?']
+}
+
+/// The names that are files now; a link counts as what it points to.
+pub fn Repo.existing(repo: Repo, names: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for n in names {
+        if n == "" { continue }
+        let path: str = if std.text.starts_with(n, repo.root) { n.clone() } else { "${repo.root}/${n}" }
+        if is_file(path) { out.push(n.clone()) }
+    }
+    out
+}
+
+/// The kind of a path after following links.
+pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind) } catch { _ => .None }
+}
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { if kind_of(path) is .Some(k) { k != std.sys.FileKind.Dir } else { false } }
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { if kind_of(path) is .Some(k) { k == std.sys.FileKind.Dir } else { false } }
+
+pub fn Repo.all_files(repo: Repo, log: Log) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    repo.existing(std.text.split(repo.run(log, ["git", "ls-files", "-z", "--cached"])?, "\0"))
+}
+
+priv fn quiet_files(repo: Repo, log: Log, words: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { .Some(repo.existing(std.text.split(output(log, repo.root, words, How { quiet: true })?, "\0"))) } catch { _ => .None }
+}
+
+/// The remote branch new work is compared with, such as `origin/main`.
+priv fn base_branch(repo: Repo, log: Log) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let head: str = try { std.sys.Fs.read_text("${repo.git}/refs/remotes/origin/HEAD")? } catch { _ => "" }
+    let first: str = std.text.split(head, "\n")[0].clone()
+    let at: str = "ref: refs/remotes/origin/"
+    if std.text.contains(first, at) { return try { "origin/${std.text.split_once(first, at)?.after}" } catch { _ => "" } }
+    let list: str = try { repo.run(log, ["git", "branch", "--remotes"])? } catch { _ => "" }
+    for line in std.text.split(list, "\n") {
+        if std.text.contains(line, "HEAD -> ") { return try { std.text.split_once(line, "HEAD -> ")?.after.clone() } catch { _ => "" } }
+    }
+    ""
+}
+
+pub fn Repo.push_files(repo: Repo, log: Log) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    if quiet_files(repo, log, ["git", "diff", "-z", "--name-only", "HEAD", "@{push}"]) is .Some(f) { return f.clone() }
+    let branch: str = base_branch(repo, log)
+    if branch != "" {
+        if quiet_files(repo, log, ["git", "diff", "-z", "--name-only", "${branch}...HEAD", "--"]) is .Some(f) { return f.clone() }
+    }
+    repo.existing(std.text.split(repo.run(log, ["git", "ls-tree", "-z", "-r", "--name-only", "HEAD"])?, "\0"))
+}
+
+/// Undoes the quotes Git puts around odd names.
+priv fn unquoted(s: str) -> str {
+    if s.len() < 2 || s.byte(0) != '"' || s.byte(s.len() - 1) != '"' { return s.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i + 1 < s.len() {
+        let c: u8 = s.byte(i)
+        if c == '"' { return s.clone() }
+        if c != '\\' { out.push(c); i += 1; continue }
+        if i + 2 >= s.len() { return s.clone() }
+        let e: u8 = s.byte(i + 1)
+        i += 2
+        match e {
+            'n' => out.push(10), 't' => out.push(9), 'r' => out.push(13), 'a' => out.push(7), 'b' => out.push(8), 'f' => out.push(12), 'v' => out.push(11),
+            '\\' | '"' => out.push(e),
+            _ if e >= '0' && e <= '3' && i + 2 < s.len() => {
+                let n: u64 = (e - '0').to_u64() * 64 + (s.byte(i) & 7).to_u64() * 8 + (s.byte(i + 1) & 7).to_u64()
+                out.push(n.to_u8())
+                i += 2
+            },
+            _ => return s.clone(),
+        }
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+/// The files a `files:` command prints, one per line.
+pub fn Repo.files_by(repo: Repo, log: Log, command: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let out: str = output(log, join(repo.root, root), ["sh", "-c", command.clone()], How {})?
+    repo.existing([unquoted(l) for l in std.text.split(std.text.trim(out), "\n")])
+}
+
+// ---- what Git is in the middle of ----
+
+pub struct State { pub branch: str = "", pub name: str = "" }
+
+pub fn Repo.state(repo: Repo, log: Log, ask_merge_commit: bool) -> State needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let branch: str = ""
+    let head: str = try { std.sys.Fs.read_text("${repo.git}/HEAD")? } catch { _ => "" }
+    for line in std.text.split(head, "\n") {
+        if !std.text.starts_with(line, "ref:") { continue }
+        let ref: str = std.text.trim_start(line[4..line.len()])
+        if std.text.starts_with(ref, "refs/heads/") { branch = ref[11..ref.len()].clone(); break }
+    }
+    let name: str = if present("${repo.git}/MERGE_HEAD") { "merge" }
+        else if present("${repo.git}/rebase-merge") || present("${repo.git}/rebase-apply") { "rebase" }
+        else if ask_merge_commit && (try { std.text.contains(std.text.trim(repo.run(log, ["git", "show", "--no-patch", "--format=\"%P\""])?), " ") } catch { _ => false }) { "merge-commit" }
+        else { "" }
+    State { branch: move branch, name: move name }
+}
+
+// ---- unstaged parts put aside and brought back ----
+
+priv const STASH: str = "lefthook auto backup"
+
+/// Every option is there so that the user's own diff settings cannot change the patch.
+priv fn diff_words(to: str) -> Vec<str> {
+    ["git", "diff", "--binary", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--patch", "--submodule=short", "--output=${to}", "--"]
+}
+
+pub fn Repo.patch(repo: Repo, all: bool) -> str {
+    let tail: str = if repo.worktree { ".${base_name(repo.git)}" } else { "" }
+    "${repo.info}/lefthook-unstaged${if all { "-all" } else { "" }}${tail}.patch"
+}
+
+/// Saves the unstaged changes as patches and in a stash, and returns the stash.
+pub fn Repo.save_unstaged(repo: Repo, log: Log, files: Vec<str>) -> str needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    // One command, never split: a second one would overwrite the patch of the first.
+    let words: Vec<str> = diff_words(repo.patch(false))
+    for f in files { words.push(f.clone()) }
+    let _ = try { repo.run(log, words)? } catch { Fault { message } => fail Fault { message: "failed to create a diff for files: ${message}" } }
+    let _ = try { repo.run(log, diff_words(repo.patch(true)))? } catch { Fault { message } => fail Fault { message: "failed to create a diff for all files: ${message}" } }
+    let hash: str = std.text.trim(repo.run(log, ["git", "stash", "create"])?)
+    let message: str = if repo.worktree { "${STASH} - ${base_name(repo.git)}" } else { STASH }
+    let _ = repo.run(log, ["git", "stash", "store", "--quiet", "--message", message, hash.clone()])?
+    hash
+}
+
+pub fn Repo.discard(repo: Repo, log: Log, files: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let _ = repo.run_all(log, ["git", "checkout", "--force", "--"], files)?
+}
+
+priv fn size_of(path: str) -> Option<u64> needs { std.sys.Fs } { try { .Some(std.sys.Fs.stat(path)?.len) } catch { _ => .None } }
+
+priv fn apply_words(path: str, check: bool) -> Vec<str> {
+    let w: Vec<str> = ["git", "apply", "-v", "--whitespace=nowarn", "--recount", "--unidiff-zero"]
+    if check { w.push("--check") }
+    w.push("--")
+    w.push(path.clone())
+    w
+}
+
+pub fn Repo.can_restore(repo: Repo, log: Log) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let path: str = repo.patch(false)
+    if (size_of(path) ?? 0) == 0 { return true }
+    try { let _ = repo.run(log, apply_words(path, true))?; true } catch { _ => false }
+}
+
+pub fn Repo.restore(repo: Repo, log: Log, all: bool, hash: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let path: str = repo.patch(all)
+    let .Some(size) = size_of(path) else {
+        log.warn("Saved unstaged changes not found. Restore them manually from the 'lefthook auto backup' stash: git stash list")
+        return
+    }
+    try {
+        if size > 0 {
+            let _ = try { repo.run(log, apply_words(path, false))? } catch { Fault { message } => fail Fault { message: "failed to apply the patch ${path}: ${message}" } }
+        }
+        for p in [repo.patch(false), repo.patch(true)] {
+            if present(p) { try { std.sys.Fs.remove(p)? } catch { e => fail Fault { message: "failed to remove the patch ${p}: ${e.kind}" } } }
+        }
+    } catch {
+        e => {
+            log.warn("Failed to restore unstaged changes.Restore them manually from the 'lefthook auto backup' stash: git stash list")
+            fail e
+        },
+    }
+    try { drop_stash(repo, log, hash)? } catch { Fault { message } => fail Fault { message: "failed to remove unstaged files backup: ${message}" } }
+}
+
+/// Drops the one stash we made.
+priv fn drop_stash(repo: Repo, log: Log, hash: str) needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let list: Vec<str> = std.text.split(std.text.trim(repo.run(log, ["git", "stash", "list", "--format=%gd %H %gs"])?), "\n")
+    list.reverse()
+    for line in list {
+        let w: Vec<str> = std.text.splitn(line, " ", 3)
+        if w.len() == 3 && w[1] == hash {
+            let _ = repo.run(log, ["git", "stash", "drop", "--quiet", "--", w[0].clone()])?
+            return
+        }
+    }
+}
+
+pub fn Repo.add(repo: Repo, log: Log, files: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let _ = repo.run_all(log, ["git", "add", "--force", "--"], files)?
+}
+
+/// Every changed file with the hash of what is in it now.
+pub fn Repo.changeset(repo: Repo, log: Log) -> std.Map<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let out: std.Map<str, str> = std.Map.new()
+    let ask: Vec<str> = []
+    for c in repo.status(log, true)? {
+        if c.x == 'D' || c.y == 'D' { let _ = out.insert(c.path.clone(), "deleted") }
+        else if std.text.ends_with(c.path, "/") || is_dir("${repo.root}/${c.path}") { let _ = out.insert(c.path.clone(), "directory") }
+        else { ask.push(c.path.clone()) }
+    }
+    if ask.len() == 0 { return out }
+    let hashes: Vec<str> = std.text.split(std.text.trim(repo.run_all(log, ["git", "hash-object", "--"], ask)?), "\n")
+    for i in 0..hashes.len() { if i < ask.len() { let _ = out.insert(ask[i].clone(), hashes[i].clone()) } }
+    out
+}
+
+// ---- remote configs ----
+
+pub fn remote_name(url: str, ref: str) -> str {
+    let ext: str = ext_of(url)
+    let name: str = base_name(url[0..url.len() - ext.len()].clone())
+    if ref == "" { return name }
+    // `-` becomes `--` and `/` becomes `-`, so two refs never share a folder.
+    "${name}-${std.text.replace(std.text.replace(ref, "-", "--"), "/", "-")}"
+}
+
+pub fn Repo.remotes_dir(repo: Repo) -> str { "${repo.info}/lefthook-remotes" }
+pub fn Repo.remote_dir(repo: Repo, url: str, ref: str) -> str { join(repo.remotes_dir(), remote_name(url, ref)) }
+
+pub fn fetch_ref(log: Log, dir: str, ref: str) needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let how: How = How { quiet: true, fresh: true }
+    let _ = output(log, "", ["git", "-C", dir.clone(), "fetch", "--quiet", "--depth", "1", "origin", "--", ref.clone()], how)?
+    let _ = output(log, "", ["git", "-C", dir.clone(), "checkout", "FETCH_HEAD"], how)?
+}

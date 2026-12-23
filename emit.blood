@@ -1,0 +1,286 @@
+/// Prints values the way lefthook's own YAML, JSON and TOML libraries print them.
+namespace bloodhook
+
+// ---- JSON ----
+
+priv fn json_text(s: str, mut out: str) {
+    out.push("\"")
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            '<' | '>' | '&' => { out.push("\\u00"); std.text.push_hex_u64(mut out, c.to_u64(), 2) },
+            _ if c < 32 => { out.push("\\u00"); std.text.push_hex_u64(mut out, c.to_u64(), 2) },
+            _ if c < 128 => out.push(s[i..i + 1]),
+            _ => if std.text.is_char_boundary(s, i) { out.push(s[i..i + std.text.scalar_len(c)]) },
+        }
+    }
+    out.push("\"")
+}
+
+priv fn number_text(v: Val) -> str {
+    if v.kind == .Float { let s: str = ""; std.text.push_f64_shortest(mut s, v.f); s } else { "${v.n}" }
+}
+
+/// `pretty` breaks lines with two spaces per level; `level` is where we are.
+pub fn emit_json(v: Val, pretty: bool, level: u64, mut out: str) {
+    match v.kind {
+        .Null => out.push("null"),
+        .Bool => out.push(if v.n != 0 { "true" } else { "false" }),
+        .Int | .Float | .Span => out.push(number_text(v)),
+        .Str => json_text(v.s, mut out),
+        .List | .Map => {
+            let map: bool = v.kind == .Map
+            if v.items.len() == 0 { out.push(if map { "{}" } else { "[]" }); return }
+            out.push(if map { "{" } else { "[" })
+            for i in 0..v.items.len() {
+                if i > 0 { out.push(",") }
+                if pretty { out.push("\n"); out.push(std.text.repeat("  ", level + 1)) }
+                if map { json_text(v.keys[i], mut out); out.push(if pretty { ": " } else { ":" }) }
+                emit_json(v.items[i], pretty, level + 1, mut out)
+            }
+            if pretty { out.push("\n"); out.push(std.text.repeat("  ", level)) }
+            out.push(if map { "}" } else { "]" })
+        },
+    }
+}
+
+// ---- YAML ----
+
+@derive(Copy, Eq)
+priv enum Style { Plain, Single, Double, Literal }
+
+priv fn old_bool(s: str) -> bool {
+    match s {
+        "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" | "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => true,
+        _ => false,
+    }
+}
+
+/// `2001-01-01` and the like, which YAML reads as a date.
+priv fn dateish(s: str) -> bool {
+    if s.len() < 8 { return false }
+    for i in 0..4 { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    s.byte(4) == '-' && s.byte(5) >= '0' && s.byte(5) <= '9'
+}
+
+/// `1:30`, which old YAML reads as a number.
+priv fn base60(s: str) -> bool {
+    if s.len() == 0 || !std.text.contains(s, ":") { return false }
+    for i in 0..s.len() { let c: u8 = s.byte(i); if !(c >= '0' && c <= '9') && c != ':' && c != '.' && c != '_' && !(i == 0 && (c == '-' || c == '+')) { return false } }
+    true
+}
+
+priv fn style_of(s: str, key: bool) -> Style {
+    if s.len() == 0 || read_plain(s).kind != .Str || old_bool(s) || dateish(s) || base60(s) || s == "<<" { return .Double }
+    
+    let plain: bool = !std.text.starts_with(s, "---") && !std.text.starts_with(s, "...")
+    let breaks: bool = false
+    let special: bool = false
+    let break_space: bool = false
+    let space_break: bool = false
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        let next: bool = i + 1 >= s.len() || is_blank(s.byte(i + 1))
+        let prev: bool = i == 0 || is_blank(s.byte(i - 1))
+        match c {
+            '#' => if prev { plain = false },
+            ':' => if next { plain = false },
+            '?' | '-' => if i == 0 && next { plain = false },
+            ',' | '[' | ']' | '{' | '}' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`' => if i == 0 { plain = false },
+            '\n' => { breaks = true; if i > 0 && s.byte(i - 1) == ' ' { space_break = true } },
+            ' ' => if i > 0 && s.byte(i - 1) == '\n' { break_space = true },
+            _ => if c < 32 || c == 127 { special = true },
+        }
+    }
+    let edge: bool = s.byte(0) == ' ' || s.byte(s.len() - 1) == ' '
+    if breaks { return if special || space_break || key || s.byte(s.len() - 1) == ' ' { .Double } else { .Literal } }
+    if special { return .Double }
+    if plain && !edge { .Plain } else { .Single }
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+priv fn yaml_text(s: str, key: bool, indent: u64, mut out: str) {
+    match style_of(s, key) {
+        .Plain => out.push(s),
+        .Single => { out.push("'"); out.push(std.text.replace(s, "'", "''")); out.push("'") },
+        .Double => {
+            out.push("\"")
+            for i in 0..s.len() {
+                let c: u8 = s.byte(i)
+                match c {
+                    '"' => out.push("\\\""), '\\' => out.push("\\\\"), '\n' => out.push("\\n"), '\t' => out.push("\\t"), '\r' => out.push("\\r"),
+                    27 => out.push("\\e"),
+                    _ if c < 32 || c == 127 => { out.push("\\x"); std.text.push_hex_u64_upper(mut out, c.to_u64(), 2) },
+                    _ => if std.text.is_char_boundary(s, i) { out.push(s[i..i + std.text.scalar_len(c)]) },
+                }
+            }
+            out.push("\"")
+        },
+        .Literal => {
+            out.push("|")
+            if s.byte(0) == ' ' || s.byte(0) == '\n' { out.push("2") }
+            if !std.text.ends_with(s, "\n") { out.push("-") }
+            else if s.len() == 1 || std.text.ends_with(s, "\n\n") { out.push("+") }
+            let body: str = if std.text.ends_with(s, "\n") { s[0..s.len() - 1].clone() } else { s.clone() }
+            for line in std.text.split(body, "\n") {
+                out.push("\n")
+                if line.len() > 0 { out.push(std.text.repeat(" ", indent)); out.push(line) }
+            }
+        },
+    }
+}
+
+/// Name order as yaml.v3 sorts it: numbers inside names count as numbers.
+pub fn natural_order(a: str, b: str) -> std.Ordering {
+    
+    let i: u64 = 0
+    while i < a.len() && i < b.len() && a.byte(i) == b.byte(i) { i += 1 }
+    if i >= a.len() || i >= b.len() { return std.Ord.cmp(a.len(), b.len()) }
+    let after_digit: bool = i > 0 && num(a.byte(i - 1))
+    let al: bool = letter(a.byte(i))
+    let bl: bool = letter(b.byte(i))
+    if al && bl { return std.Ord.cmp(a.byte(i), b.byte(i)) }
+    if al || bl { return if al == after_digit { std.Ordering.Less } else { std.Ordering.Greater } }
+    let an: u64 = 0
+    let bn: u64 = 0
+    if a.byte(i) == '0' || b.byte(i) == '0' {
+        let j: u64 = i
+        while j > 0 && num(a.byte(j - 1)) { j -= 1; if a.byte(j) != '0' { an = 1; bn = 1; break } }
+    }
+    let ai: u64 = i
+    while ai < a.len() && num(a.byte(ai)) && an < 100000000000000 { an = an * 10 + (a.byte(ai) - '0').to_u64(); ai += 1 }
+    let bi: u64 = i
+    while bi < b.len() && num(b.byte(bi)) && bn < 100000000000000 { bn = bn * 10 + (b.byte(bi) - '0').to_u64(); bi += 1 }
+    if an != bn { return std.Ord.cmp(an, bn) }
+    if ai != bi { return std.Ord.cmp(ai, bi) }
+    std.Ord.cmp(a.byte(i), b.byte(i))
+}
+
+priv fn num(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128 }
+
+/// `v` after `key:` or `-`. `indent` is the column of the parent.
+priv fn yaml_node_out(v: Val, indent: u64, in_list: bool, mut out: str) {
+    match v.kind {
+        .Null => out.push(" null"),
+        .Bool => out.push(if v.n != 0 { " true" } else { " false" }),
+        .Int | .Float => { out.push(" "); out.push(number_text(v)) },
+        .Span => { out.push(" "); out.push(span_text(v.n)) },
+        .Str => { out.push(" "); yaml_text(v.s, false, indent + 2, mut out) },
+        .List => {
+            if v.items.len() == 0 { out.push(" []"); return }
+            for i in 0..v.items.len() {
+                if i == 0 && in_list { out.push(" ") } else { out.push("\n"); out.push(std.text.repeat(" ", indent + 2)) }
+                out.push("-")
+                yaml_node_out(v.items[i], indent + 2, true, mut out)
+            }
+        },
+        .Map => {
+            if v.items.len() == 0 { out.push(" {}"); return }
+            for i in 0..v.items.len() {
+                if i == 0 && in_list { out.push(" ") } else { out.push("\n"); out.push(std.text.repeat(" ", indent + 2)) }
+                yaml_text(v.keys[i], true, 0, mut out)
+                out.push(":")
+                yaml_node_out(v.items[i], indent + 2, false, mut out)
+            }
+        },
+    }
+}
+
+pub fn emit_yaml(v: Val) -> str {
+    if v.items.len() == 0 { return "{}\n" }
+    let out: str = ""
+    for i in 0..v.items.len() {
+        yaml_text(v.keys[i], true, 0, mut out)
+        out.push(":")
+        yaml_node_out(v.items[i], 0, false, mut out)
+        out.push("\n")
+    }
+    out
+}
+
+// ---- TOML ----
+
+priv fn toml_text(s: str, mut out: str) {
+    let hard: bool = false
+    for i in 0..s.len() { let c: u8 = s.byte(i); if c == '\'' || c < 32 || c == 127 { hard = true } }
+    if !hard { out.push("'"); out.push(s); out.push("'"); return }
+    out.push("\"")
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        match c {
+            '"' => out.push("\\\""), '\\' => out.push("\\\\"), '\n' => out.push("\\n"), '\t' => out.push("\\t"), '\r' => out.push("\\r"),
+            8 => out.push("\\b"), 12 => out.push("\\f"),
+            _ if c < 32 || c == 127 => { out.push("\\u00"); std.text.push_hex_u64_upper(mut out, c.to_u64(), 2) },
+            _ => if std.text.is_char_boundary(s, i) { out.push(s[i..i + std.text.scalar_len(c)]) },
+        }
+    }
+    out.push("\"")
+}
+
+priv fn toml_key(s: str) -> str {
+    let bare: bool = s.len() > 0
+    for i in 0..s.len() { let c: u8 = s.byte(i); if !num(c) && !(c < 128 && letter(c)) && c != '-' && c != '_' { bare = false } }
+    if bare { return s.clone() }
+    let out: str = ""
+    toml_text(s, mut out)
+    out
+}
+
+priv fn toml_inline(v: Val, mut out: str) {
+    match v.kind {
+        .Null => out.push("''"),
+        .Bool => out.push(if v.n != 0 { "true" } else { "false" }),
+        .Float => { let n: str = number_text(v); out.push(n); if !std.text.contains(n, ".") && !std.text.contains(n, "e") { out.push(".0") } },
+        .Int | .Span => out.push(number_text(v)),
+        .Str => toml_text(v.s, mut out),
+        .List => {
+            out.push("[")
+            for i in 0..v.items.len() { if i > 0 { out.push(", ") }; toml_inline(v.items[i], mut out) }
+            out.push("]")
+        },
+        .Map => {
+            out.push("{")
+            for i in 0..v.items.len() { if i > 0 { out.push(", ") }; out.push(toml_key(v.keys[i])); out.push(" = "); toml_inline(v.items[i], mut out) }
+            out.push("}")
+        },
+    }
+}
+
+priv fn table_list(v: Val) -> bool { v.kind == .List && v.items.len() > 0 && v.items.all({ x => x.kind == .Map }) }
+
+priv fn toml_table(v: Val, path: str, header: bool, mut out: str) {
+    if header { out.push("["); out.push(path); out.push("]\n") }
+    let plain: u64 = 0
+    let tables: Vec<u64> = []
+    for i in 0..v.items.len() {
+        let flat: bool = v.keys[i] == "skip" || v.keys[i] == "only"
+        if !flat && (v.items[i].kind == .Map || table_list(v.items[i])) { tables.push(i); continue }
+        plain += 1
+        out.push(toml_key(v.keys[i]))
+        out.push(" = ")
+        toml_inline(v.items[i], mut out)
+        out.push("\n")
+    }
+    // A line between tables, but not after one without a body.
+    let gap: bool = plain > 0
+    for i in tables {
+        if gap { out.push("\n") }
+        gap = v.items[i].items.len() > 0
+        let name: str = if path == "" { toml_key(v.keys[i]) } else { "${path}.${toml_key(v.keys[i])}" }
+        if v.items[i].kind == .Map { toml_table(v.items[i], name, true, mut out); continue }
+        for n in 0..v.items[i].items.len() {
+            if n > 0 { out.push("\n") }
+            out.push("[[${name}]]\n")
+            toml_table(v.items[i].items[n], name, false, mut out)
+        }
+    }
+}
+
+pub fn emit_toml(v: Val) -> str { let out: str = ""; toml_table(v, "", false, mut out); out }

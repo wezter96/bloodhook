@@ -1,0 +1,90 @@
+/// `validate`: checks a config against lefthook's own JSON schema.
+namespace bloodhook
+
+/// What is wrong at one place; `at` is empty when it is the same place as the node above.
+priv struct Node { at: str, ok: bool = true, text: Vec<str> = [], kids: Vec<Node> = [] }
+
+priv fn type_name(v: Val) -> str {
+    match v.kind {
+        .Null => "null", .Bool => "boolean", .Int | .Span => "integer", .Str => "string", .List => "array", .Map => "object",
+        .Float => if v.f == v.f.trunc() { "integer" } else { "number" },
+    }
+}
+
+priv fn Node.fail(mut n: Node, text: str) { n.ok = false; n.text.push(text.clone()) }
+
+priv fn Node.under(mut n: Node, move kid: Node, at: str) {
+    kid.at = at.clone()
+    if !kid.ok { n.ok = false }
+    n.kids.push(move kid)
+}
+
+/// The parts of JSON Schema that the schema uses.
+priv fn check(root: Val, schema: Val, v: Val) -> Node {
+    let n: Node = Node { at: "" }
+    if schema.kind == .Bool {
+        if schema.n == 0 { n.fail("No values are allowed because the schema is set to 'false'") }
+        return n
+    }
+    if text_of(schema, "$$ref") is .Some(ref) { n.under(check(root, get(get(root, "$$defs"), base_name(ref)), v), "") }
+    if text_of(schema, "type") is .Some(want) {
+        let is: str = type_name(v)
+        if is != want && !(want == "number" && is == "integer") { n.fail("Value is ${is} but should be ${want}") }
+    }
+    let allowed: Vec<str> = texts(schema, "enum")
+    if allowed.len() > 0 && !(v.kind == .Str && allowed.contains(v.s)) {
+        n.fail("Value ${if v.kind == .Bool { if v.n != 0 { "true" } else { "false" } } else { try { as_text(v, "")? } catch { _ => type_name(v) } }} should be one of the allowed values: ${std.text.join(allowed, ", ")}")
+    }
+    let choices: Vec<Val> = list_of(schema, "oneOf")
+    if choices.len() > 0 {
+        let hits: u64 = 0
+        for c in choices {
+            let k: Node = check(root, c, v)
+            if k.ok { hits += 1 }
+            n.kids.push(move k)
+        }
+        if hits != 1 { n.ok = false }
+    }
+    if v.kind == .List && has(schema, "items") {
+        let items: Val = get(schema, "items")
+        for i in 0..v.items.len() {
+            let k: Node = check(root, items, v.items[i])
+            if !k.ok { n.under(move k, "${i}") }
+        }
+    }
+    if v.kind == .Map {
+        let props: Val = get(schema, "properties")
+        let needed: Vec<str> = texts(schema, "required")
+        for i in 0..props.keys.len() {
+            if slot(v, props.keys[i]) is .Some(at) { n.under(check(root, props.items[i], v.items[at]), props.keys[i]) }
+            else if needed.contains(props.keys[i]) && !has(props.items[i], "default") { n.under(check(root, props.items[i], null_val()), props.keys[i]) }
+        }
+        for name in needed { if !has(v, name) { n.ok = false } }
+        if has(schema, "additionalProperties") {
+            let rest: Val = get(schema, "additionalProperties")
+            for i in 0..v.keys.len() { if !has(props, v.keys[i]) { n.under(check(root, rest, v.items[i]), v.keys[i]) } }
+        }
+    }
+    n
+}
+
+priv fn Node.show(n: Node, log: Log, indent: u64) needs { std.sys.Stdio } {
+    if n.ok { return }
+    let next: u64 = indent
+    if n.at != "" {
+        let head: str = log.paint(.Yellow, "${std.text.repeat(" ", indent)}${n.at}: ")
+        log.print(if n.kids.len() > 0 { head } else { "${head}${log.paint(.Red, std.text.join(n.text, ","))}" })
+        next += 2
+    }
+    for k in n.kids { k.show(log, next) }
+}
+
+pub fn validate(repo: Repo, log: Log) needs { std.sys.Fs, std.sys.Stdio } fails { Fault, Missing } {
+    let raw: Raw = load_raw(repo, log)?
+    let schema: Val = read_json(SCHEMA)?
+    for (name, v) in [("main", raw.main.clone()), ("secondary", raw.second.clone())] {
+        let n: Node = check(schema, schema, v)
+        if !n.ok { n.show(log, 0); fail Fault { message: "validation failed for ${name} config" } }
+    }
+    log.info("all good", "")
+}

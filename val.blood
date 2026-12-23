@@ -1,0 +1,431 @@
+/// Configuration values, whatever file format they came from.
+namespace bloodhook
+
+pub struct Fault { message: str }
+
+@derive(Copy, Eq)
+pub enum Kind { Null, Bool, Int, Float, Str, Span, List, Map }
+
+/// One value. `n` holds a bool (0 or 1), an int or a time in nanoseconds; `items` holds a list, or
+/// a map's values in the order of `keys`.
+pub struct Val {
+    pub kind: Kind = .Null
+    pub s: str = ""
+    pub n: i64 = 0
+    pub f: f64 = 0.0
+    pub keys: Vec<str> = []
+    pub items: Vec<Val> = []
+}
+
+pub fn null_val() -> Val { Val {} }
+pub fn text_val(s: str) -> Val { Val { kind: .Str, s: s.clone() } }
+pub fn flag_val(b: bool) -> Val { Val { kind: .Bool, n: if b { 1 } else { 0 } } }
+pub fn int_val(n: i64) -> Val { Val { kind: .Int, n: n } }
+pub fn span_val(ns: i64) -> Val { Val { kind: .Span, n: ns } }
+pub fn list_val(move items: Vec<Val>) -> Val { Val { kind: .List, items: move items } }
+pub fn texts_val(items: Vec<str>) -> Val { list_val([text_val(s) for s in items]) }
+pub fn map_val() -> Val { Val { kind: .Map } }
+
+/// Position of `key` in a map.
+pub fn slot(v: Val, key: str) -> Option<u64> {
+    for i in 0..v.keys.len() { if v.keys[i] == key { return .Some(i) } }
+    .None
+}
+
+/// Like Go's decoder: the exact name first, then the name in any letter case.
+pub fn slot_fold(v: Val, key: str) -> Option<u64> {
+    if slot(v, key) is .Some(i) { return .Some(i) }
+    for i in 0..v.keys.len() {
+        if v.keys[i].len() == key.len() && std.text.lower(v.keys[i]) == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn get(v: Val, key: str) -> Val {
+    if slot(v, key) is .Some(i) { v.items[i].clone() } else { null_val() }
+}
+
+pub fn has(v: Val, key: str) -> bool { slot(v, key) is .Some(_) }
+
+pub fn set(mut v: Val, key: str, move x: Val) {
+    if slot(v, key) is .Some(i) { v.items[i] = move x }
+    else { v.keys.push(key.clone()); v.items.push(move x) }
+}
+
+/// Removes and returns `key`, or an empty map when it is not there.
+pub fn cut(mut v: Val, key: str) -> Val {
+    let .Some(i) = slot(v, key) else { return map_val() }
+    let _ = v.keys.try_remove(i)
+    v.items.try_remove(i) ?? map_val()
+}
+
+pub fn text_of(v: Val, key: str) -> Option<str> {
+    let .Some(i) = slot(v, key) else { return .None }
+    if v.items[i].kind == .Str { .Some(v.items[i].s.clone()) } else { .None }
+}
+
+pub fn list_of(v: Val, key: str) -> Vec<Val> {
+    let .Some(i) = slot(v, key) else { return [] }
+    if v.items[i].kind == .List { v.items[i].items.clone() } else { [] }
+}
+
+/// The texts of a list; anything else counts as empty.
+pub fn texts(v: Val, key: str) -> Vec<str> { [x.s.clone() for x in list_of(v, key) if x.kind == .Str] }
+
+// ---- reading ----
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Digits of `s` from `at` in `base`, underscores allowed.
+priv fn digits(s: str, at: u64, base: i64) -> Option<i64> {
+    let n: i64 = 0
+    let seen: bool = false
+    for i in at..s.len() {
+        let c: u8 = std.text.ascii_lower(s.byte(i))
+        if c == '_' { continue }
+        let d: i64 = if is_digit(c) { (c - '0').to_i64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_i64() + 10 } else { return .None }
+        if d >= base || n > 100000000000000000 { return .None }
+        n = n * base + d
+        seen = true
+    }
+    if seen { .Some(n) } else { .None }
+}
+
+/// A plain YAML word as yaml.v3 reads it.
+pub fn read_plain(s: str) -> Val {
+    match s {
+        "" | "~" | "null" | "Null" | "NULL" => return null_val(),
+        "true" | "True" | "TRUE" => return flag_val(true),
+        "false" | "False" | "FALSE" => return flag_val(false),
+        _ => {},
+    }
+    let c: u8 = s.byte(0)
+    if !is_digit(c) && c != '-' && c != '+' && c != '.' { return text_val(s) }
+    let neg: bool = c == '-'
+    let at: u64 = if neg || c == '+' { 1 } else { 0 }
+    if at < s.len() && is_digit(s.byte(at)) {
+        let base: i64 = 10
+        let from: u64 = at
+        if s.len() > at + 2 && s.byte(at) == '0' {
+            match std.text.ascii_lower(s.byte(at + 1)) { 'x' => base = 16, 'o' => base = 8, 'b' => base = 2, _ => {} }
+            if base != 10 { from = at + 2 }
+        }
+        if base == 10 && s.byte(at) == '0' && s.len() > at + 1 && digits(s, at, 8) is .Some(_) { base = 8 }
+        if digits(s, from, base) is .Some(n) { return int_val(if neg { -n } else { n }) }
+    }
+    for i in at..s.len() {
+        let d: u8 = s.byte(i)
+        if !is_digit(d) && d != '.' && d != 'e' && d != 'E' && d != '-' && d != '+' { return text_val(s) }
+    }
+    try { Val { kind: .Float, f: std.num.parse_f64(s)? } } catch { _ => text_val(s) }
+}
+
+priv fn yaml_node(doc: yaml.Doc, at: yaml.NodeId) -> Val fails { Fault } {
+    let .Some(id) = doc.resolve(at) else { fail Fault { message: "yaml: unknown anchor" } }
+    match doc.kind(id) {
+        .Scalar => {
+            let s: str = doc.as_str(id) ?? ""
+            if doc.scalar_style(id) == yaml.ScalarStyle.Plain { read_plain(s) } else { text_val(s) }
+        },
+        .Seq => {
+            let items: Vec<Val> = []
+            let next: Option<yaml.NodeId> = doc.first_child(id)
+            while next is .Some(item) {
+                items.push(yaml_node(doc, item)?)
+                next = doc.next_child(id, item)
+            }
+            list_val(move items)
+        },
+        .Map => {
+            let out: Val = map_val()
+            let merged: Vec<Val> = []
+            let next: Option<yaml.NodeId> = doc.first_child(id)
+            while next is .Some(k) {
+                let .Some(v) = doc.next_child(id, k) else { break }
+                let key: str = doc.as_str(doc.resolve(k) ?? k) ?? ""
+                let val: Val = yaml_node(doc, v)?
+                if key == "<<" && doc.scalar_style(k) == yaml.ScalarStyle.Plain {
+                    if val.kind == .List { for m in val.items { merged.push(m.clone()) } } else { merged.push(val.clone()) }
+                } else {
+                    set(mut out, key, move val)
+                }
+                next = doc.next_child(id, v)
+            }
+            for m in merged {
+                for i in 0..m.keys.len() { if !has(out, m.keys[i]) { set(mut out, m.keys[i], m.items[i].clone()) } }
+            }
+            out
+        },
+        _ => null_val(),
+    }
+}
+
+priv fn from_json(v: std.json.Value) -> Val {
+    match v {
+        .Null => null_val(),
+        .Bool { value } => flag_val(value),
+        .Number { value } => read_plain(value.text),
+        .Str { value } => text_val(value),
+        .List { items } => {
+            let out: Vec<Val> = []
+            for i in 0..items.len() { out.push(from_json(items[i])) }
+            list_val(move out)
+        },
+        .Object { keys, values } => {
+            let out: Val = map_val()
+            for i in 0..keys.len() { set(mut out, keys[i], from_json(values[i])) }
+            out
+        },
+    }
+}
+
+priv fn from_toml(v: toml.Value) -> Val {
+    match v {
+        .Str { v: s } => text_val(s),
+        .Int { v: n } => int_val(n),
+        .Float { v: n } => Val { kind: .Float, f: n },
+        .Bool { v: b } => flag_val(b),
+        .DateTime { raw, .. } => text_val(raw),
+        .Array { items } => {
+            let out: Vec<Val> = []
+            for x in items { out.push(from_toml(x)) }
+            list_val(move out)
+        },
+        .Table { entries } => {
+            let out: Val = map_val()
+            for e in entries { set(mut out, e.key, from_toml(e.value)) }
+            out
+        },
+    }
+}
+
+/// JSON text without comments and without commas before a closing bracket.
+priv fn strip_jsonc(s: str) -> str fails { Fault } {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == '"' {
+            let from: u64 = i
+            i += 1
+            while i < s.len() && s.byte(i) != '"' { i += if s.byte(i) == '\\' { 2 } else { 1 } }
+            i = if i + 1 < s.len() { i + 1 } else { s.len() }
+            out.push_str(s[from..i])
+        } else if c == '/' && i + 1 < s.len() && s.byte(i + 1) == '/' {
+            while i < s.len() && s.byte(i) != '\n' { i += 1 }
+        } else if c == '/' && i + 1 < s.len() && s.byte(i + 1) == '*' {
+            i += 2
+            while i + 1 < s.len() && !(s.byte(i) == '*' && s.byte(i + 1) == '/') { i += 1 }
+            i += 2
+        } else {
+            if c == ']' || c == '}' {
+                let k: u64 = out.len()
+                while k > 0 && (out[k - 1] == ' ' || out[k - 1] == '\n' || out[k - 1] == '\t' || out[k - 1] == '\r') { k -= 1 }
+                if k > 0 && out[k - 1] == ',' { out.truncate(k - 1) }
+            }
+            out.push(c)
+            i += 1
+        }
+    }
+    try { out.to_str()? } catch { _ => fail Fault { message: "invalid UTF-8" } }
+}
+
+pub fn read_json(source: str) -> Val fails { Fault } {
+    try { from_json(std.json.decode_value_bytes(std.bytes.of_str(source).view_of(), 200)?) } catch { std.json.Bad { .. } => fail Fault { message: "invalid JSON" } }
+}
+
+/// Reads a whole file; `ext` starts with a dot.
+pub fn read_config(source: str, ext: str) -> Val fails { Fault } {
+    let v: Val = match ext {
+        ".yml" | ".yaml" => {
+            let doc: yaml.Doc = try { yaml.Doc.parse_all_with(source, yaml.Options { allow_duplicate_keys: false })? } catch { e => fail Fault { message: "yaml: line ${e.line}, column ${e.col}: ${e.msg}" } }
+            if doc.doc_root(0) is .Some(top) { yaml_node(doc, top)? } else { map_val() }
+        },
+        ".json" => read_json(source)?,
+        ".jsonc" => read_json(strip_jsonc(source)?)?,
+        _ => try { from_toml(toml.parse(source)?) } catch { _ => fail Fault { message: "invalid TOML" } },
+    }
+    match v.kind {
+        .Map => v,
+        .Null => map_val(),
+        _ => fail Fault { message: "the config must be a map of settings" },
+    }
+}
+
+// ---- merging ----
+
+/// Puts `src` over `dest`: maps mix, everything else is replaced.
+pub fn merge(src: Val, mut dest: Val) {
+    for i in 0..src.keys.len() {
+        if slot(dest, src.keys[i]) is .Some(at) {
+            if src.items[i].kind == .Map && dest.items[at].kind == .Map { merge(src.items[i], mut dest.items[at]) }
+            else { dest.items[at] = src.items[i].clone() }
+        } else {
+            dest.keys.push(src.keys[i].clone())
+            dest.items.push(src.items[i].clone())
+        }
+    }
+}
+
+/// Jobs with a name in both lists are mixed, all others are added at the end.
+pub fn merge_jobs(src: Vec<Val>, dest: Vec<Val>) -> Vec<Val> {
+    let out: Vec<Val> = [j.clone() for j in dest if j.kind == .Map]
+    let known: u64 = out.len()
+    for job in src {
+        if job.kind != .Map { continue }
+        let at: Option<u64> = .None
+        if text_of(job, "name") is .Some(name) {
+            for i in 0..known { if text_of(out[i], "name") is .Some(n) { if n == name { at = .Some(i) } } }
+        }
+        let .Some(i) = at else { out.push(job.clone()); continue }
+        let new: Val = job.clone()
+        if text_of(job, "run") is .Some(run) {
+            if text_of(out[i], "run") is .Some(before) { set(mut new, "run", text_val(std.text.replace(run, "{cmd}", before))) }
+        }
+        let subs: Vec<Val> = list_of(get(out[i], "group"), "jobs")
+        let more: Vec<Val> = list_of(get(new, "group"), "jobs")
+        if subs.len() > 0 && more.len() > 0 { subs = merge_jobs(more, subs) }
+        merge(new, mut out[i])
+        if subs.len() > 0 {
+            let group: Val = get(out[i], "group")
+            if has(group, "jobs") {
+                set(mut group, "jobs", list_val(move subs))
+                set(mut out[i], "group", move group)
+            }
+        }
+    }
+    out
+}
+
+/// Merges a whole config file into another: `jobs` by name, `setup` one after the other.
+pub fn merge_config(src: Val, mut dest: Val) {
+    let new: Val = src.clone()
+    for i in 0..src.keys.len() {
+        let old: Val = get(dest, src.keys[i])
+        if old.kind != .Map || src.items[i].kind != .Map { continue }
+        let jobs: Vec<Val> = list_of(old, "jobs")
+        let setup: Vec<Val> = list_of(old, "setup")
+        if jobs.len() > 0 && has(new.items[i], "jobs") {
+            let more: Vec<Val> = list_of(new.items[i], "jobs")
+            set(mut new.items[i], "jobs", list_val(merge_jobs(more, jobs)))
+        }
+        if setup.len() > 0 && has(new.items[i], "setup") {
+            for s in list_of(new.items[i], "setup") { setup.push(s.clone()) }
+            set(mut new.items[i], "setup", list_val(move setup))
+        }
+    }
+    merge(new, mut dest)
+}
+
+// ---- weakly typed reading, as Go's mapstructure does it ----
+
+priv fn wrong(name: str, want: str) -> Fault { Fault { message: "'${name}' expected type '${want}'" } }
+
+pub fn as_text(v: Val, name: str) -> str fails { Fault } {
+    match v.kind {
+        .Null => "",
+        .Bool | .Int | .Span => "${v.n}",
+        .Float => { let s: str = ""; std.text.push_f64_shortest(mut s, v.f); s },
+        .Str => v.s.clone(),
+        _ => fail wrong(name, "string"),
+    }
+}
+
+pub fn as_flag(v: Val, name: str) -> bool fails { Fault } {
+    match v.kind {
+        .Null => false,
+        .Bool | .Int => v.n != 0,
+        .Str => match v.s {
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => true,
+            "" | "0" | "f" | "F" | "FALSE" | "false" | "False" => false,
+            _ => fail wrong(name, "bool"),
+        },
+        _ => fail wrong(name, "bool"),
+    }
+}
+
+pub fn as_number(v: Val, name: str) -> i64 fails { Fault } {
+    match v.kind {
+        .Null | .Bool | .Int | .Span => v.n,
+        .Float => v.f.to_i64(),
+        .Str => { let n: Val = read_plain(v.s); if n.kind == .Int { n.n } else { fail wrong(name, "int") } },
+        _ => fail wrong(name, "int"),
+    }
+}
+
+/// One value counts as a list of one.
+pub fn as_items(v: Val) -> Vec<Val> {
+    if v.kind == .List { v.items.clone() }
+    else if v.kind == .Null || (v.kind == .Map && v.keys.len() == 0) { [] }
+    else { [v.clone()] }
+}
+
+pub fn as_texts(v: Val, name: str) -> Vec<str> fails { Fault } {
+    let out: Vec<str> = []
+    for x in as_items(v) { out.push(as_text(x, name)?) }
+    out
+}
+
+/// Name and text pairs in name order.
+pub fn as_env(v: Val, name: str) -> Vec<(str, str)> fails { Fault } {
+    if v.kind != .Null && v.kind != .Map { fail wrong(name, "map") }
+    let out: Vec<(str, str)> = []
+    for i in 0..v.keys.len() { out.push((v.keys[i].clone(), as_text(v.items[i], name)?)) }
+    out.sort_by({ a, b => std.Ord.cmp(a.0, b.0) })
+    out
+}
+
+/// Go's duration text, such as `1m30s` or `100ms`, in nanoseconds.
+pub fn parse_span(s: str) -> Option<i64> {
+    if s == "0" { return .Some(0) }
+    let neg: bool = std.text.starts_with(s, "-")
+    let i: u64 = if neg || std.text.starts_with(s, "+") { 1 } else { 0 }
+    if i >= s.len() { return .None }
+    let total: f64 = 0.0
+    while i < s.len() {
+        let from: u64 = i
+        while i < s.len() && (is_digit(s.byte(i)) || s.byte(i) == '.') { i += 1 }
+        if i == from { return .None }
+        let n: f64 = try { std.num.parse_f64(s[from..i])? } catch { _ => return .None }
+        let u: u64 = i
+        while i < s.len() && !is_digit(s.byte(i)) && s.byte(i) != '.' { i += 1 }
+        let unit: str = s[u..i].clone()
+        total += n * (match unit {
+            "ns" => 1.0, "us" | "µs" => 1000.0, "ms" => 1000000.0, "s" => 1000000000.0,
+            "m" => 60000000000.0, "h" => 3600000000000.0, _ => return .None,
+        })
+    }
+    .Some(if neg { -(total.to_i64()) } else { total.to_i64() })
+}
+
+pub fn as_span(v: Val, name: str) -> i64 fails { Fault } {
+    if v.kind != .Str { return as_number(v, name)? }
+    parse_span(v.s) ?? (fail Fault { message: "'${name}' time: invalid duration \"${v.s}\"" })
+}
+
+/// `1.5s`, `1m30s`, `100ms`: the way Go prints a duration.
+pub fn span_text(ns: i64) -> str {
+    if ns == 0 { return "0s" }
+    if ns < 0 { return "-${span_text(-ns)}" }
+    if ns < 1000 { return "${ns}ns" }
+    if ns < 1000000 { return "${fraction(ns, 1000)}µs" }
+    if ns < 1000000000 { return "${fraction(ns, 1000000)}ms" }
+    let h: i64 = ns / 3600000000000
+    let m: i64 = ns / 60000000000 % 60
+    let s: str = "${fraction(ns % 60000000000, 1000000000)}s"
+    if h > 0 { "${h}h${m}m${s}" } else if m > 0 { "${m}m${s}" } else { s }
+}
+
+priv fn fraction(n: i64, unit: i64) -> str {
+    let out: str = "${n / unit}"
+    let rest: i64 = n % unit
+    if rest == 0 { return out }
+    out.push(".")
+    let scale: i64 = unit / 10
+    while rest > 0 {
+        out.push("${rest / scale}")
+        rest = rest % scale
+        scale = if scale > 1 { scale / 10 } else { 1 }
+    }
+    out
+}

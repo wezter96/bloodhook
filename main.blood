@@ -1,0 +1,296 @@
+/// `lefthook` in Blood: the same commands, config files, output and hook files.
+namespace bloodhook
+
+/// What `signal` answers for a signal that is ignored.
+priv const IGNORED: u64 = 1
+priv extern service CSignal { fn signal(number: i32, handler: u64) -> u64 = "signal"; }
+
+/// Under `nohup` a hangup must stay ignored, so we may not wait for it.
+priv fn hangup_counts() -> bool needs { CSignal } {
+    let was: u64 = CSignal.signal(1, IGNORED)
+    if was != IGNORED { let _ = CSignal.signal(1, was) }
+    was != IGNORED
+}
+
+/// Ends the program: with an error text, or with only a code.
+priv struct Stop { code: u8, message: str }
+
+priv fn stop(message: str) -> Stop { Stop { code: 1, message: message.clone() } }
+
+priv fn stdin_all() -> std.bytes.Bytes needs { std.sys.Stdio } fails { Fault } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop { if try { std.sys.Stdio.read_in(mut b)? } catch { e => fail Fault { message: "failed to read standard input: ${e.kind}" } } == 0 { return b } }
+}
+
+/// `v1.2` as three numbers and what comes after a dash. `.None` when it is no version.
+priv fn version_of(s: str) -> Option<(Vec<u64>, str)> {
+    let t: str = if std.text.starts_with(s, "v") { s[1..s.len()].clone() } else { s.clone() }
+    t = std.text.splitn(t, "+", 2)[0].clone()
+    let p: Vec<str> = std.text.splitn(t, "-", 2)
+    let parts: Vec<str> = std.text.split(p[0], ".")
+    if parts.len() > 3 || (p.len() > 1 && (parts.len() < 3 || p[1] == "")) { return .None }
+    let out: Vec<u64> = []
+    for x in parts {
+        if x == "" || (x.len() > 1 && x.byte(0) == '0') { return .None }
+        out.push(try { std.text.parse_u64(x)? } catch { _ => return .None })
+    }
+    while out.len() < 3 { out.push(0) }
+    .Some((out, if p.len() > 1 { p[1].clone() } else { "" }))
+}
+
+priv fn check_version(log: Log, want: str) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process } fails { Fault } {
+    if want == "" { return }
+    let .Some((w, tail)) = version_of(want) else { fail Fault { message: "format of 'min_version' setting is incorrect" } }
+    let .Some((h, _)) = version_of(VERSION) else { return }
+    for i in 0..3 {
+        if w[i] < h[i] { return }
+        if w[i] > h[i] { fail Fault { message: "required lefthook version (${want}) is higher than current (${VERSION}) at ${log.own_path()}" } }
+    }
+    let _ = tail
+}
+
+priv fn mentions(v: Val, word: str) -> bool { v.s == word || v.items.any({ x => mentions(x, word) }) }
+
+/// All commands of the jobs, to see which file lists they need.
+priv fn collect(jobs: Vec<Job>, mut text: str, mut stdin: bool, mut merge_commit: bool) {
+    for j in jobs {
+        text.push(j.run); text.push(" "); text.push(j.args); text.push("\n")
+        if j.use_stdin { stdin = true }
+        if mentions(j.skip, "merge-commit") || mentions(j.only, "merge-commit") { merge_commit = true }
+        if j.group is .Some(g) { collect(g.jobs, mut text, mut stdin, mut merge_commit) }
+    }
+}
+
+priv fn has_runs(jobs: Vec<Job>) -> bool { jobs.any({ j => j.run != "" || (if j.group is .Some(g) { has_runs(g.jobs) } else { false }) }) }
+
+priv fn run_command(mut log: Log, repo: Repo, a: Args) needs {
+    CSignal, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys
+} fails { Stop, Fault } {
+    let name: str = a.rest[0].clone()
+    let git_args: Vec<str> = a.rest[1..a.rest.len()].to_vec()
+    let c: Config = try { load_config(repo, mut log)? } catch {
+        Missing { message } => { log.warn(message); return },
+        Fault { message } => fail stop(message),
+    }
+    check_version(log, c.min_version)?
+    // Git calls this hook on every commit; lefthook uses it to stay in step, silently when it is not configured.
+    let ghost: bool = name == "prepare-commit-msg" && !a.on("verbose") && !c.hooks.any({ h => h.name == name })
+    if ghost { log.level = .Warn }
+    let over: str = log.env("LEFTHOOK_OUTPUT")
+    log.use_output(if over == "false" { flag_val(false) } else if over != "" { text_val(over) } else { c.output.clone() })
+    if log.shows(META) { log.info("lefthook", "${log.paint(.Gray, " v${VERSION}")}${log.paint(.Gray, " · ")}${name}") }
+    let no_sync: str = log.env("LEFTHOOK_NO_AUTO_INSTALL")
+    if !a.on("no-auto-install") && !c.no_auto_install && (no_sync == "" || no_sync == "0" || no_sync == "false") {
+        let old: Config = c.clone()
+        c = try { sync(repo, mut log, move c, !ghost)? } catch {
+            Fault { message } => { log.warn("⚠️  There was a problem with synchronizing git hooks. Run 'lefthook install' manually.\n   Error: ${message}"); old },
+        }
+    }
+    let at: Option<u64> = .None
+    for i in 0..c.hooks.len() { if c.hooks[i].name == name { at = .Some(i) } }
+    let .Some(index) = at else {
+        if !known_hook(name) { fail stop("hook ${name} doesn't exist in the config") }
+        log.debug("[lefthook] skip: Hook ${name} doesn't exist in the config")
+        return
+    }
+    let hook: Hook = c.hooks[index].clone()
+    if hook.parallel && hook.piped { fail stop("conflicting options 'piped' and 'parallel' are set to 'true', remove one of this option from hook group") }
+
+    let files: Vec<str> = a.list("file")
+    if a.on("files-from-stdin") {
+        let raw: str = std.text.from_utf8_lossy(stdin_all()?.view_of())
+        files.append_cloned(std.text.split(if std.text.ends_with(raw, "\0") { raw[0..raw.len() - 1].clone() } else { raw }, "\0"))
+    } else if a.on("all-files") {
+        files.append_cloned(try { repo.all_files(log)? } catch { Fault { message } => fail stop("failed to get all files: ${message}") })
+    }
+    let ci: bool = log.has_env("CI")
+    let guard: bool = if a.given("fail-on-changes") { a.on("fail-on-changes") } else {
+        match hook.fail_on_changes { "never" | "false" | "0" | "" => false, "always" | "true" | "1" => true, "ci" => ci, "non-ci" => !ci, x => fail stop("invalid value for fail_on_changes: ${x}") }
+    }
+    hook.jobs.append_cloned(hook.commands)
+    hook.jobs.append_cloned(hook.scripts)
+    let dirs: Vec<str> = [join(repo.root, c.source_dir), join(repo.root, c.source_dir_local), "${repo.root}/.config/lefthook", "${repo.root}/.config/lefthook-local"]
+    for r in c.remotes { if r.url != "" { dirs.push(join(repo.remote_dir(r.url, r.ref), c.source_dir)) } }
+    let only: Vec<str> = a.list("job")
+    only.append_cloned(a.list("command"))
+    let opts: Options = Options {
+        hook: name.clone(), git_args: git_args.clone(), exclude: a.list("exclude"), files: move files, only_jobs: move only, only_tags: a.list("tag"),
+        source_dirs: move dirs, templates: c.templates.clone(), dialect: if c.glob_matcher == "doublestar" { .Doublestar } else { .Loose },
+        no_tty: c.no_tty || a.on("no-tty"), force: a.on("force"), skip_lfs: c.skip_lfs || a.on("skip-lfs"), no_stage_fixed: a.on("no-stage-fixed"),
+        fail_on_changes: guard, fail_on_changes_diff: hook.fail_on_changes_diff ?? ci,
+    }
+
+    // Only ask Git for what the jobs use.
+    let text: str = std.text.join(hook.setup, "\n")
+    let use_stdin: bool = false
+    let merge_commit: bool = mentions(hook.skip, "merge-commit") || mentions(hook.only, "merge-commit")
+    collect(hook.jobs, mut text, mut use_stdin, mut merge_commit)
+    let changes: Vec<Change> = []
+    let w: World = World {
+        state: repo.state(log, merge_commit), staged: Found {}, touched: Found {}, push: Found {}, all: Found {}, input: std.bytes.Bytes.new(), repo: repo.clone(), opts: move opts,
+    }
+    if name == "pre-commit" || std.text.contains(text, STAGED) {
+        try {
+            changes = repo.status(log, false)?
+            w.staged.files = repo.existing(staged(changes, false))
+            w.touched.files = staged(changes, true)
+        } catch { Fault { message } => { w.staged.error = message.clone(); w.touched.error = message } }
+    }
+    if (name == "pre-push" && has_runs(hook.jobs) && w.opts.files.len() == 0) || std.text.contains(text, PUSH) {
+        try { w.push.files = repo.push_files(log)? } catch { Fault { message } => w.push.error = message }
+    }
+    if std.text.contains(text, EVERY) && w.opts.files.len() == 0 { try { w.all.files = repo.all_files(log)? } catch { Fault { message } => w.all.error = message } }
+    if use_stdin || (name == "pre-push" && git_args.len() > 0 && !w.opts.skip_lfs && log.which("git-lfs") is .Some(_)) { w.input = stdin_all()? }
+
+    if log.shows(META + EXECUTION) { log.print("") }
+    let signals: Vec<std.sys.Signal> = [.Int, .Term, .Usr1]
+    if hangup_counts() { signals.push(.Hup) }
+    let flag: std.sync.Atomic<u32> = std.sync.Atomic.new(0)
+    let watch: std.sys.SignalWatcher = try { std.sys.Signals.open(signals)? } catch { e => fail stop("cannot listen for signals: ${e.kind}") }
+    let from: i64 = std.sys.Clock.wall().ns
+    let start: u64 = std.sys.Clock.now()
+    let out: Outcome = w.watched(log, flag, watch, hook, changes)
+    let ns: i64 = (std.sys.Clock.now() - start).to_i64()
+    try { std.sys.Signals.close(move watch)? } catch { _ => {} }
+    let broken: bool = flag.load(.Acquire) == STOP
+    if metrics_on(log, c) { send_metrics(log, name, out.results, ns, from, out.error != "" || out.results.any({ r => r.status == .Failed }), broken) }
+    if out.error != "" { fail stop(if out.changed { out.error.clone() } else { "failed to run the hook: ${out.error}" }) }
+    if broken { fail stop("Interrupted") }
+    if log.report(out.results, ns) { fail stop("") }
+}
+
+/// Runs the hook on another thread while this one listens for signals and moves the spinner.
+priv fn World.watched(w: World, log: Log, flag: std.sync.Atomic<u32>, watch: std.sys.SignalWatcher, hook: Hook, changes: Vec<Change>) -> Outcome
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.os.Libc, std.tasks.Tasks, pty.PtySys }
+{
+    scope {
+        let work = fork {
+            let o: Outcome = w.run_hook(log, flag, hook, changes)
+            // Wakes the loop below.
+            try { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 0 + std.sys.Signal.number(.Usr1))? } catch { _ => {} }
+            o
+        }
+        loop {
+            let got: Option<std.sys.Signal> = try { std.sys.Signals.wait(watch, .Some(if log.tty { 80000000 } else { 1000000000 }))? } catch { _ => .None }
+            match got {
+                .Some(.Usr1) => break,
+                .Some(_) => flag.store(STOP, .Release),
+                .None => if log.tty { log.spin_tick(try { std.os.term_winsize(1)?.cols.to_u64() } catch { _ => 80 }) },
+            }
+        }
+        std.tasks.Task.join_ok(move work)
+    }
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(s)? } catch { _ => {} } }
+
+priv fn wrong_use(command: str, message: str) -> Stop needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Incorrect Usage: ${message}\n")
+    if command == "" {
+        let near: str = close_flag(std.text.trim_matches(std.text.replace(message, "flag provided but not defined: ", ""), "-"))
+        if near != "" && std.text.starts_with(message, "flag provided") { std.sys.Stdio.eprintln("Did you mean \"${near}\"?\n") }
+    }
+    say(if command == "" { HELP } else { help_of(command) })
+    stop(message)
+}
+
+priv fn no_topic(name: str) -> Stop { Stop { code: 3, message: "No help topic for '${name}'. ${close_command(name)}" } }
+
+/// What a shell may offer after `words`.
+priv fn complete(words: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+    let command: str = if words.len() > 0 { words[0].clone() } else { "" }
+    if command == "help" { return }
+    if command == "completion" { say("bash:Output bash completion script\nzsh:Output zsh completion script\nfish:Output fish completion script\npwsh:Output pwsh completion script\nhelp:Shows a list of commands or help for one command\n"); return }
+    if !is_command(command) {
+        if std.text.starts_with(command, "-") {
+            let start: str = std.text.trim_matches(command, "-")
+            for (n, about) in [("help", "show help"), ("version", "print the version")] { if std.text.starts_with(n, start) && n != start { say("--${n}:${about}\n") } }
+            return
+        }
+        let part: str = std.text.split(std.text.split(HELP, "COMMANDS:\n")[1], "\n\nGLOBAL")[0].clone()
+        for line in std.text.split(part, "\n") {
+            let l: str = std.text.trim(line)
+            let n: str = std.text.split(std.text.split(l, " ")[0], ",")[0].clone()
+            say("${n}:${std.text.trim(if n == "help" { l[7..l.len()] } else { l[n.len()..l.len()] })}\n")
+        }
+        return
+    }
+    let a: Args = try { parse_args(command, words[1..words.len()].to_vec())? } catch { _ => Args {} }
+    for f in flags_left(command, a) { say("${f}\n") }
+    if command != "run" && command != "install" && command != "add" { return }
+    let log: Log = Log.new(false, "off")
+    log.level = .Error
+    try { let repo: Repo = Repo.find(log)?; for h in load_config(repo, mut log)?.hooks { say("${h.name}\n") } } catch { _ => {} }
+    log.done()
+}
+
+priv fn with_repo(command: str, mut log: Log, a: Args) needs {
+    CSignal, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys
+} fails { Stop } {
+    let repo: Repo = try { Repo.find(log)? } catch {
+        // `validate` keeps silent about this, and the others pass on what Git answered.
+        Fault { message } => fail if command == "validate" { Stop { code: 0, message: "" } } else if message == "exit status 128" { Stop { code: 128, message: message } } else { stop(message) },
+    }
+    try {
+        match command {
+            "run" => {
+                if a.rest.len() == 0 { fail stop("hook name missing") }
+                run_command(mut log, repo, a)?
+            },
+            "install" => install(repo, mut log, a.rest, a.on("force"), a.on("reset-hooks-path"))?,
+            "uninstall" => uninstall(repo, log, a.on("force"), a.on("remove-configs"))?,
+            "check-install" => if !installed(repo, mut log)? { fail stop("") },
+            "add" => add(repo, mut log, if a.rest.len() > 0 { a.rest[0].clone() } else { "" }, a.on("create-dirs"), a.on("force"))?,
+            "validate" => validate(repo, log)?,
+            _ => {
+                let c: Config = try { load_config(repo, mut log)? } catch { Missing { message } => fail stop("couldn't load config: ${message}"), Fault { message } => fail stop("couldn't load config: ${message}") }
+                match a.text("format", "yaml") {
+                    "json" => { let out: str = ""; emit_json(config_val(c, false), true, 0, mut out); say("${out}\n") },
+                    "toml" => say(emit_toml(config_val(c, false))),
+                    _ => say(emit_yaml(config_val(c, true))),
+                }
+            },
+        }
+    } catch { Fault { message } => fail stop(message), Missing { message } => fail stop(message), e => fail e }
+}
+
+priv fn start(words: Vec<str>) needs {
+    CSignal, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys
+} fails { Stop } {
+    if words.len() > 0 && words[words.len() - 1] == "--generate-shell-completion" { complete(words[0..words.len() - 1].to_vec()); return }
+    let top: Args = try { parse_args("", words)? } catch { Fault { message } => fail wrong_use("", message) }
+    if top.on("help") { say(HELP); return }
+    if top.on("version") { say("lefthook version ${VERSION} ${COMMIT}\n"); return }
+    if top.rest.len() == 0 { say(HELP); return }
+    let command: str = top.rest[0].clone()
+    let rest: Vec<str> = top.rest[1..top.rest.len()].to_vec()
+    if command == "help" || command == "h" {
+        if rest.len() == 0 { say(HELP) } else if rest[0] != "help" && is_command(rest[0]) { say(help_of(rest[0])) } else { fail no_topic(rest[0]) }
+        return
+    }
+    if !is_command(command) { fail no_topic(command) }
+    if command == "completion" && rest.len() > 0 && !std.text.starts_with(rest[0], "-") {
+        if completion_of(rest[0]) is .Some(s) { say(s); return }
+        fail Stop { code: 3, message: "No help topic for '${rest[0]}'" }
+    }
+    let a: Args = try { parse_args(command, rest)? } catch { Fault { message } => fail wrong_use(command, message) }
+    if a.on("help") || command == "completion" { say(help_of(command)); return }
+    if command == "version" { say("${VERSION}${if a.on("full") || a.on("verbose") { " ${COMMIT}" } else { "" }}\n"); return }
+    if command == "self-update" { fail stop("bloodhook does not update itself; build it again from its source") }
+    if command == "run" { let on: str = env("LEFTHOOK"); if on == "0" || on == "false" { return } }
+    let log: Log = Log.new(a.on("verbose"), if command == "run" { a.text("colors", "auto") } else if command == "dump" { "no" } else { "auto" })
+    let bad: Option<Stop> = try { with_repo(command, mut log, a)?; .None } catch { e => .Some(e) }
+    log.done()
+    if move bad is .Some(e) { fail e }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, std.sys.FsSys, std.sys.Signals.Live, pty.PtySys, CSignal } {
+        try { start(std.os.args())?; 0u8 } catch {
+            Stop { code, message } => {
+                if message != "" { std.sys.Stdio.eprintln(if code == 1 { "Error: ${message}" } else { message }) }
+                code
+            },
+        }
+    }
+}

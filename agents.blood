@@ -1,0 +1,101 @@
+/// The `ai` setting: lets coding agents call our hooks through their own settings files.
+namespace bloodhook
+
+/// Name, settings file, and whether its hooks are plain commands instead of matcher groups.
+pub const AGENTS: [(str, str, bool); 4] = [
+    ("claude", ".claude/settings.json", false),
+    ("codex", ".codex/hooks.json", false),
+    ("cursor", ".cursor/hooks.json", true),
+    ("copilot", ".github/hooks/lefthook.json", true),
+]
+priv const TITLES: [str; 4] = ["Claude settings", "Codex hooks", "Cursor hooks", "copilot hooks"]
+
+pub fn check_agents(log: Log, c: Config) needs { std.sys.Stdio } fails { Fault } {
+    let bad: Vec<str> = []
+    for a in AGENTS {
+        for e in as_env(get(c.ai, a.0), a.0)? { if !c.hooks.any({ h => h.name == e.1 }) { bad.push("ai.${a.0}.${e.0} -> \"${e.1}\"") } }
+    }
+    if bad.len() == 0 { return }
+    bad.sort()
+    for b in bad { log.error(b) }
+    fail Fault { message: "ai hooks misconfigured" }
+}
+
+priv fn read_settings(path: str) -> Val needs { std.sys.Fs } fails { Fault } {
+    if !present(path) { return map_val() }
+    let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => fail Fault { message: "could not read ${path}" } }
+    if text == "" { return map_val() }
+    let v: Val = try { read_json(text)? } catch { Fault { message } => fail Fault { message: "could not parse ${path}: ${message}" } }
+    if v.kind != .Map { fail Fault { message: "could not parse ${path}: it is not an object" } }
+    v
+}
+
+priv fn write_settings(path: str, v: Val) needs { std.sys.Fs } fails { Fault } {
+    let out: str = ""
+    emit_json(sorted(v, false), true, 0, mut out)
+    out.push("\n")
+    try { make_dir(dir_name(path))? } catch { Fault { message } => fail Fault { message: "could not create directory ${dir_name(path)}: ${message}" } }
+    put_file(path, out)?
+}
+
+priv fn calls_us(v: Val) -> bool { if text_of(v, "command") is .Some(c) { std.text.contains(c, "lefthook run ") } else { false } }
+
+/// The hooks of a settings file without the ones we made.
+priv fn others(v: Val, flat: bool) -> Val {
+    let hooks: Val = get(v, "hooks")
+    let out: Val = map_val()
+    if hooks.kind != .Map { return out }
+    for i in 0..hooks.keys.len() {
+        if hooks.items[i].kind != .List { set(mut out, hooks.keys[i], hooks.items[i].clone()); continue }
+        let kept: Vec<Val> = [x.clone() for x in hooks.items[i].items if !(if flat { calls_us(x) } else { let l: Vec<Val> = list_of(x, "hooks"); l.len() > 0 && !l.any({ h => !calls_us(h) }) })]
+        if kept.len() > 0 { set(mut out, hooks.keys[i], list_val(move kept)) }
+    }
+    out
+}
+
+pub fn install_agents(repo: Repo, log: Log, c: Config) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let program: str = first_text(std.text.trim(c.lefthook), "lefthook")
+    for i in 0..4 {
+        let (name, file, flat): (str, str, bool) = AGENTS[i]
+        let events: Vec<(str, str)> = as_env(get(c.ai, name), name)?
+        if events.len() == 0 { continue }
+        let path: str = "${repo.root}/${file}"
+        try {
+            let all: Val = if name == "copilot" { map_val() } else { read_settings(path)? }
+            let hooks: Val = others(all, flat)
+            for e in events {
+                let entry: Val = map_val()
+                if !flat { set(mut entry, "type", text_val("command")) }
+                set(mut entry, "command", text_val("${program} run ${e.1}"))
+                if !flat { let group: Val = map_val(); set(mut group, "hooks", list_val([move entry])); entry = move group }
+                let list: Vec<Val> = list_of(hooks, e.0)
+                list.push(move entry)
+                set(mut hooks, e.0, list_val(move list))
+            }
+            set(mut all, "hooks", move hooks)
+            if flat { set(mut all, "version", int_val(1)) }
+            write_settings(path, all)?
+        } catch { Fault { message } => fail Fault { message: "could not write ${TITLES[i]}: ${message}" } }
+        log.info("updated: ", path)
+    }
+}
+
+pub fn uninstall_agents(repo: Repo, log: Log) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let bad: Option<Fault> = .None
+    for a in AGENTS {
+        let path: str = "${repo.root}/${a.1}"
+        if !present(path) { continue }
+        try {
+            let all: Val = if a.0 == "copilot" { map_val() } else { read_settings(path)? }
+            if a.0 != "copilot" && try { std.sys.Fs.stat(path)?.len == 0 } catch { _ => false } { continue }
+            let kept: Val = others(all, a.2)
+            if kept.keys.len() > 0 { set(mut all, "hooks", move kept) } else { let _ = cut(mut all, "hooks"); let _ = cut(mut all, "version") }
+            if all.keys.len() > 0 { write_settings(path, all)? }
+            else {
+                try { std.sys.Fs.remove(path)? } catch { e => fail Fault { message: "could not remove ${path}: ${e.kind}" } }
+                log.debug("${path} removed")
+            }
+        } catch { e => if bad is .None { bad = .Some(e) } }
+    }
+    if move bad is .Some(e) { fail e }
+}

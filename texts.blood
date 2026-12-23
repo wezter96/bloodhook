@@ -1,0 +1,1368 @@
+/// Help, completion scripts and templates, as lefthook 2.3.3 has them (MIT, Evil Martians).
+namespace bloodhook
+
+pub const HELP: str = r#"NAME:
+   lefthook - Git hooks manager
+
+USAGE:
+   lefthook [global options] [command [command options]]
+
+VERSION:
+   2.3.3 087c9b2fba261e3fb9ec5611ec436119a14daeea
+
+DESCRIPTION:
+   ... of supported ENV variables:
+
+   LEFTHOOK          set to '0' or 'false' to disable lefthook execution
+   LEFTHOOK_CONFIG   override main config path
+   LEFTHOOK_NO_AUTO_INSTALL
+                     set to '1' or 'true' to disable hooks synchronization
+   LEFTHOOK_OUTPUT   control printed sections (see config option 'output')
+   LEFTHOOK_VERBOSE  enable debug logs
+
+COMMANDS:
+   run            execute a group of hooks
+   install        install Git hook from the config or create a blank lefthook.yml
+   uninstall      delete installed hooks
+   check-install  check if hooks are installed
+   dump           print config merged from all extensions
+   add            add scripts directory and install the hook
+   validate       validate lefthook config
+   version        print version
+   self-update    update lefthook executable
+   help, h        Shows a list of commands or help for one command
+
+GLOBAL OPTIONS:
+   --help, -h     show help
+   --version, -v  print the version
+"#
+
+pub fn help_of(name: str) -> str {
+    match name {
+        "run" => r#"NAME:
+   lefthook run - execute a group of hooks
+
+USAGE:
+   lefthook run <hook-name> [args...] [options]
+
+OPTIONS:
+   --verbose, -v                          enable debug logs
+   --colors string                        on, off, or auto (default: auto) (default: "auto")
+   --job string [ --job string ]          run only jobs with names
+   --tag string [ --tag string ]          run only jobs with tag names
+   --command string [ --command string ]  run only commands
+   --exclude string [ --exclude string ]  exclude files from all templates
+   --file string [ --file string ]        overwrite file templates with files
+   --force, -f                            do not skip if no files changed
+   --all-files                            replace files templates with {all_files}
+   --no-auto-install                      do not implicitly install hooks
+   --no-stage-fixed                       ignore 'stage_fixed: true' setting
+   --no-tty                               act as if no TTY is connected
+   --skip-lfs                             do not run LFS hooks
+   --[no-]fail-on-changes                 exit with 1 if some of the files were changed (default: false)
+   --files-from-stdin                     parse filelist from STDIN
+   --help, -h                             show help
+"#,
+        "install" => r#"NAME:
+   lefthook install - install Git hook from the config or create a blank lefthook.yml
+
+USAGE:
+   lefthook install [hook-names...] [options]
+
+OPTIONS:
+   --force, -f             overwrite .old files and proceed even if core.hooksPath is set
+   --reset-hooks-path, -r  automatically unset core.hooksPath configuration
+   --verbose, -v           
+   --help, -h              show help
+"#,
+        "uninstall" => r#"NAME:
+   lefthook uninstall - delete installed hooks
+
+USAGE:
+   lefthook uninstall [options]
+
+OPTIONS:
+   --verbose, -v     
+   --force, -f       remove all Git hooks
+   --remove-configs  remove lefthook configs
+   --help, -h        show help
+"#,
+        "check-install" => r#"NAME:
+   lefthook check-install - check if hooks are installed
+
+USAGE:
+   lefthook check-install – Check if lefthook is installed. Exit codes:
+   0 – hooks are installed
+   1 – hooks are not installed or stale
+
+OPTIONS:
+   --verbose, -v  
+   --help, -h     show help
+"#,
+        "dump" => r#"NAME:
+   lefthook dump - print config merged from all extensions
+
+USAGE:
+   lefthook dump [options]
+
+OPTIONS:
+   --format string, -f string  'yaml', 'toml', or 'json' (default: 'yaml')
+   --help, -h                  show help
+"#,
+        "add" => r#"NAME:
+   lefthook add - add scripts directory and install the hook
+
+USAGE:
+   lefthook add pre-commit
+
+   This command will try to build the following structure in repository:
+   ├───.git
+   │   └───hooks
+   │       └───pre-commit // this executable will be added. Existing file with
+   │                      // same name will be renamed to pre-commit.old
+   (lefthook adds these dirs if you run the command with the -d option)
+   │
+   ├───.lefthook          // directory for project level hooks
+   │   └───pre-commit     // directory with hook executables
+   └───.lefthook-local    // directory for personal hooks; add it in .gitignore
+       └───pre-commit
+
+
+OPTIONS:
+   --force, -f            
+   --create-dirs, --dirs  create directories for scripts
+   --verbose, -v          
+   --help, -h             show help
+"#,
+        "validate" => r#"NAME:
+   lefthook validate - validate lefthook config
+
+USAGE:
+   lefthook validate [options]
+
+OPTIONS:
+   --verbose, -v  
+   --help, -h     show help
+"#,
+        "version" => r#"NAME:
+   lefthook version - print version
+
+USAGE:
+   lefthook version [options]
+
+OPTIONS:
+   --verbose, -v  
+   --full, -f     
+   --help, -h     show help
+"#,
+        "self-update" => r#"NAME:
+   lefthook self-update - update lefthook executable
+
+USAGE:
+   lefthook self-update [options]
+
+OPTIONS:
+   --yes, -y      do not prompt y/n
+   --force, -f    force reinstall
+   --verbose, -v  
+   --help, -h     show help
+"#,
+        "completion" => r#"NAME:
+   lefthook completion - Output shell completion script for bash, zsh, fish, or Powershell
+
+USAGE:
+   lefthook completion [command [command options]]
+
+DESCRIPTION:
+   Output shell completion script for bash, zsh, fish, or Powershell.
+   Source the output to enable completion.
+
+   # .bashrc
+   source <(lefthook completion bash)
+
+   # .zshrc
+   source <(lefthook completion zsh)
+
+   # fish
+   lefthook completion fish > ~/.config/fish/completions/lefthook.fish
+
+   # Powershell
+   Output the script to path/to/autocomplete/lefthook.ps1 and run it.
+
+
+COMMANDS:
+   bash  Output bash completion script
+   zsh   Output zsh completion script
+   fish  Output fish completion script
+   pwsh  Output pwsh completion script
+
+OPTIONS:
+   --help, -h  show help
+"#,
+        _ => HELP,
+    }
+}
+
+pub fn completion_of(shell: str) -> Option<str> {
+    match shell {
+        "bash" => .Some(r#"# This is a shell completion script auto-generated by https://github.com/urfave/cli for bash.
+
+# macOS still ships Bash 3, where bash-completion may not provide
+# _init_completion. This is a minimal compatible fallback.
+__lefthook_init_completion() {
+  COMPREPLY=()
+  if declare -F _comp_initialize >/dev/null 2>&1; then
+    _comp_initialize "$@"
+  else
+    _get_comp_words_by_ref "$@" cur prev words cword
+  fi
+}
+
+__lefthook_build_completion_request() {
+  local -a words_before_cursor=("${COMP_WORDS[@]:0:${COMP_CWORD}}")
+  local current_word="${COMP_WORDS[COMP_CWORD]}"
+
+  if [[ "${current_word}" == "-"* ]]; then
+    printf '%s %s --generate-shell-completion' "${words_before_cursor[*]}" "${current_word}"
+  else
+    printf '%s --generate-shell-completion' "${words_before_cursor[*]}"
+  fi
+}
+
+# Keep Bash 3 compatibility: associative arrays require Bash 4+, so
+# descriptions are looked up via parallel indexed arrays.
+__lefthook_find_description_for() {
+  local candidate="$1"
+  local i
+
+  for i in "${!__cli_completion_tokens[@]}"; do
+    if [[ "${__cli_completion_tokens[i]}" == "${candidate}" ]]; then
+      printf '%s' "${__cli_completion_descriptions[i]}"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+__lefthook_bash_autocomplete() {
+  local words=("${COMP_WORDS[@]}")
+
+  if [[ "${words[0]}" != "source" ]]; then
+    local cur opts
+    local cword="${COMP_CWORD}"
+    local request_comp
+
+    COMPREPLY=()
+    cur="${words[$cword]}"
+
+    __lefthook_init_completion -n "=:" || return
+
+    request_comp="$(__lefthook_build_completion_request)"
+    opts=$(eval "${request_comp}" 2>/dev/null)
+
+    # Completion output lines use "token:description" format.
+    # Keep token/description in parallel arrays for Bash 3 compatibility.
+    __cli_completion_tokens=()
+    __cli_completion_descriptions=()
+
+    local line
+    local longest=0
+    while IFS=$'\n' read -r line; do
+      local token="${line}"
+      local description=""
+      
+      if [[ "${line}" == *:* ]]; then
+        token="${line%%:*}"
+        description="${line#*:}"
+      fi
+
+      if [[ -z "${token}" ]]; then
+        continue
+      fi
+
+      __cli_completion_tokens+=("${token}")
+      __cli_completion_descriptions+=("${description}")
+      (( ${#token} > longest )) && longest=${#token}
+    done <<< "${opts}"
+
+    local matches=( $(compgen -W "${__cli_completion_tokens[*]}" -- "${cur}") )
+
+    # COMP_TYPE=63 means Bash is listing matches (usually on second TAB).
+    if [[ "${COMP_TYPE:-}" == "63" && ${#matches[@]} -gt 0 ]]; then
+      local listed=()
+      local candidate
+      for candidate in "${matches[@]}"; do
+        local desc="$(__lefthook_find_description_for "${candidate}")"
+
+        if [[ -n "${desc}" ]]; then
+          local padded="$(printf '%-*s' "${longest}" "${candidate}")"
+          listed+=("${padded}  -- ${desc}")
+        else
+          listed+=("${candidate}")
+        fi
+      done
+      COMPREPLY=("${listed[@]}")
+    else
+      COMPREPLY=("${matches[@]}")
+    fi
+
+    return 0
+  fi
+}
+
+complete -o bashdefault -o default -F __lefthook_bash_autocomplete lefthook
+"#),
+        "zsh" => .Some(r#"#compdef lefthook
+compdef _lefthook lefthook
+
+# This is a shell completion script auto-generated by https://github.com/urfave/cli for zsh.
+
+_lefthook() {
+	local -a opts # Declare a local array
+	local current
+	current=${words[-1]} # -1 means "the last element"
+	if [[ "$current" == "-"* ]]; then
+		# Current word starts with a hyphen, so complete flags/options
+		opts=("${(@f)$(${words[@]:0:#words[@]-1} ${current} --generate-shell-completion)}")
+	else
+		# Current word does not start with a hyphen, so complete subcommands
+		opts=("${(@f)$(${words[@]:0:#words[@]-1} --generate-shell-completion)}")
+	fi
+
+	if [[ "${opts[1]}" != "" ]]; then
+		_describe 'values' opts
+	else
+		_files
+	fi
+}
+
+# Don't run the completion function when being source-ed or eval-ed.
+# See https://github.com/urfave/cli/issues/1874 for discussion.
+if [ "$funcstack[1]" = "_lefthook" ]; then
+	_lefthook
+fi
+"#),
+        "fish" => .Some(r#"# This is a shell completion script auto-generated by https://github.com/urfave/cli for fish.
+
+function __lefthook_perform_completion
+    # Extract all args except the last one
+    set -l args (commandline -opc)
+    # Extract the last arg (partial input)
+    set -l lastArg (commandline -ct)
+    
+    if string match -q -- "-*" $lastArg
+        set results ($args[1] $args[2..-1] $lastArg --generate-shell-completion 2> /dev/null)
+    else
+        set results ($args[1] $args[2..-1] --generate-shell-completion 2> /dev/null)
+    end
+
+    # Remove trailing empty lines
+    for line in $results[-1..1]
+        if test (string trim -- $line) = ""
+            set results $results[1..-2]
+        else
+            break
+        end
+    end
+
+    for line in $results
+        if not string match -q -- "lefthook*" $line
+            set -l parts (string split -m 1 ":" -- "$line")
+            if test (count $parts) -eq 2
+                printf "%s\t%s\n" "$parts[1]" "$parts[2]"
+            else
+                printf "%s\n" "$line"
+            end
+        end
+    end
+end
+
+# Clear existing completions for lefthook
+complete -c lefthook -e
+# Register completion function
+complete -c lefthook -f -a '(__lefthook_perform_completion)'
+"#),
+        "pwsh" => .Some(r#"$fn = $($MyInvocation.MyCommand.Name)
+$name = $fn -replace "(.*)\.ps1$", '$1'
+Register-ArgumentCompleter -Native -CommandName $name -ScriptBlock {
+    param($commandName, $wordToComplete, $cursorPosition)
+    $other = "$wordToComplete --generate-shell-completion"
+    Invoke-Expression $other | ForEach-Object {
+        $parts = $_.Split(':', 2)
+        if ($parts.Count -eq 2) {
+            $completion = $parts[0].Trim()
+            $description = $parts[1].Trim()
+            [System.Management.Automation.CompletionResult]::new($completion, $completion, 'ParameterValue', $description)
+        } else {
+            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+        }
+    }
+}"#),
+        _ => .None,
+    }
+}
+
+pub const NEW_CONFIG: str = r#"# EXAMPLE USAGE:
+#
+#   Refer for explanation to following link:
+#   https://lefthook.dev/configuration/
+#
+# pre-push:
+#   jobs:
+#     - name: packages audit
+#       tags:
+#         - frontend
+#         - security
+#       run: yarn audit
+#
+#     - name: gems audit
+#       tags:
+#         - backend
+#         - security
+#       run: bundle audit
+#
+# pre-commit:
+#   parallel: true
+#   jobs:
+#     - run: yarn eslint {staged_files}
+#       glob: "*.{js,ts,jsx,tsx}"
+#
+#     - name: rubocop
+#       glob: "*.rb"
+#       exclude:
+#         - config/application.rb
+#         - config/routes.rb
+#       run: bundle exec rubocop --force-exclusion -- {all_files}
+#
+#     - name: govet
+#       files: git ls-files -m
+#       glob: "*.go"
+#       run: go vet -- {files}
+#
+#     - script: "hello.js"
+#       runner: node
+#
+#     - script: "hello.go"
+#       runner: go run
+"#
+
+pub const SCHEMA: str = r##"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://json.schemastore.org/lefthook.json",
+  "$defs": {
+    "AI": {
+      "properties": {
+        "claude": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Claude Code hook mappings (event name -\u003e lefthook hook name). Generates .claude/settings.json."
+        },
+        "codex": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Codex CLI hook mappings (event name -\u003e lefthook hook name). Generates .codex/hooks.json."
+        },
+        "cursor": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Cursor hook mappings (event name -\u003e lefthook hook name). Generates .cursor/hooks.json."
+        },
+        "copilot": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Copilot hooks mapping. Generates .github/hooks/lefthook.json."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Command": {
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "files": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "fail_text": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "string",
+          "examples": [
+            "15s"
+          ]
+        },
+        "skip": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array"
+            }
+          ]
+        },
+        "only": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array"
+            }
+          ]
+        },
+        "tags": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "file_types": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "glob": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "interactive": {
+          "type": "boolean"
+        },
+        "use_stdin": {
+          "type": "boolean"
+        },
+        "stage_fixed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "run"
+      ]
+    },
+    "Group": {
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "parallel": {
+          "type": "boolean"
+        },
+        "piped": {
+          "type": "boolean"
+        },
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/Job"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "jobs"
+      ]
+    },
+    "Hook": {
+      "properties": {
+        "parallel": {
+          "type": "boolean"
+        },
+        "piped": {
+          "type": "boolean"
+        },
+        "follow": {
+          "type": "boolean"
+        },
+        "fail_on_changes": {
+          "type": "string",
+          "enum": [
+            "true",
+            "1",
+            "0",
+            "false",
+            "never",
+            "always",
+            "ci",
+            "non-ci"
+          ]
+        },
+        "fail_on_changes_diff": {
+          "type": "boolean"
+        },
+        "files": {
+          "type": "string"
+        },
+        "exclude_tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skip": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array"
+            }
+          ]
+        },
+        "only": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array"
+            }
+          ]
+        },
+        "setup": {
+          "items": {
+            "$ref": "#/$defs/SetupInstruction"
+          },
+          "type": "array"
+        },
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/Job"
+          },
+          "type": "array"
+        },
+        "commands": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Command"
+          },
+          "type": "object"
+        },
+        "scripts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Script"
+          },
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Job": {
+      "oneOf": [
+        {
+          "required": [
+            "run"
+          ],
+          "title": "Run a command"
+        },
+        {
+          "required": [
+            "script"
+          ],
+          "title": "Run a script"
+        },
+        {
+          "required": [
+            "group"
+          ],
+          "title": "Run a group"
+        }
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "run": {
+          "type": "string"
+        },
+        "script": {
+          "type": "string"
+        },
+        "runner": {
+          "type": "string"
+        },
+        "args": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "files": {
+          "type": "string"
+        },
+        "fail_text": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "string",
+          "examples": [
+            "15s"
+          ]
+        },
+        "glob": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "file_types": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "interactive": {
+          "type": "boolean"
+        },
+        "use_stdin": {
+          "type": "boolean"
+        },
+        "stage_fixed": {
+          "type": "boolean"
+        },
+        "skip": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array"
+            }
+          ]
+        },
+        "only": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array"
+            }
+          ]
+        },
+        "group": {
+          "$ref": "#/$defs/Group"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Remote": {
+      "properties": {
+        "git_url": {
+          "type": "string",
+          "description": "A URL to Git repository. It will be accessed with privileges of the machine lefthook runs on."
+        },
+        "ref": {
+          "type": "string",
+          "description": "An optional *branch* or *tag* name"
+        },
+        "configs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "An optional array of config paths from remote's root",
+          "default": [
+            "lefthook.yml"
+          ]
+        },
+        "refetch": {
+          "type": "boolean",
+          "description": "Set to true if you want to always refetch the remote"
+        },
+        "refetch_frequency": {
+          "type": "string",
+          "description": "Provide a frequency for the remotes refetches",
+          "examples": [
+            "24h"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Script": {
+      "properties": {
+        "runner": {
+          "type": "string"
+        },
+        "args": {
+          "type": "string"
+        },
+        "skip": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array"
+            }
+          ]
+        },
+        "only": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array"
+            }
+          ]
+        },
+        "tags": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "fail_text": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "string",
+          "examples": [
+            "15s"
+          ]
+        },
+        "interactive": {
+          "type": "boolean"
+        },
+        "use_stdin": {
+          "type": "boolean"
+        },
+        "stage_fixed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "SetupInstruction": {
+      "oneOf": [
+        {
+          "required": [
+            "run"
+          ],
+          "title": "Run a command"
+        }
+      ],
+      "properties": {
+        "run": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Telemetry": {
+      "properties": {
+        "metrics": {
+          "type": "boolean",
+          "description": "Export OpenTelemetry metrics for hook and job runs over OTLP/HTTP. Configure the exporter with the standard OTEL_* environment variables.",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  },
+  "$comment": "Last updated on 2026.12.04.",
+  "properties": {
+    "min_version": {
+      "type": "string",
+      "description": "Specify a minimum version for the lefthook binary"
+    },
+    "lefthook": {
+      "type": "string",
+      "description": "Lefthook executable path or command"
+    },
+    "source_dir": {
+      "type": "string",
+      "description": "Change a directory for script files. Directory for script files contains folders with git hook names which contain script files.",
+      "default": ".lefthook/"
+    },
+    "source_dir_local": {
+      "type": "string",
+      "description": "Change a directory for local script files (not stored in VCS)",
+      "default": ".lefthook-local/"
+    },
+    "rc": {
+      "type": "string",
+      "description": "Provide an rc file - a simple sh script"
+    },
+    "output": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array"
+        }
+      ],
+      "description": "Manage verbosity by skipping the printing of output of some steps"
+    },
+    "colors": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object"
+        }
+      ],
+      "description": "Enable disable or set your own colors for lefthook output"
+    },
+    "extends": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "description": "Specify files to extend config with"
+    },
+    "no_tty": {
+      "type": "boolean",
+      "description": "Whether hide spinner and other interactive things"
+    },
+    "assert_lefthook_installed": {
+      "type": "boolean"
+    },
+    "skip_lfs": {
+      "type": "boolean",
+      "description": "Skip running Git LFS hooks (enabled by default)"
+    },
+    "no_auto_install": {
+      "type": "boolean",
+      "description": "Do not automatically install hooks when running lefthook"
+    },
+    "install_non_git_hooks": {
+      "type": "boolean",
+      "description": "Install non-Git hooks to .git/hooks"
+    },
+    "glob_matcher": {
+      "type": "string",
+      "enum": [
+        "gobwas",
+        "doublestar"
+      ],
+      "description": "Choose the glob matching engine: 'gobwas' (default) or 'doublestar' (standard ** behavior)",
+      "default": "gobwas"
+    },
+    "remotes": {
+      "items": {
+        "$ref": "#/$defs/Remote"
+      },
+      "type": "array",
+      "description": "Provide multiple remote configs to use lefthook configurations shared across projects. Lefthook will automatically download and merge configurations into main config."
+    },
+    "templates": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object",
+      "description": "Custom templates for replacements in run commands."
+    },
+    "ai": {
+      "$ref": "#/$defs/AI",
+      "description": "LLM agent hook integration. Generates provider-specific settings files during lefthook install."
+    },
+    "telemetry": {
+      "$ref": "#/$defs/Telemetry",
+      "description": "Opt-in OpenTelemetry export of hook and job run metrics. Disabled by default."
+    },
+    "$schema": {
+      "type": "string"
+    },
+    "pre-commit": {
+      "$ref": "#/$defs/Hook"
+    },
+    "applypatch-msg": {
+      "$ref": "#/$defs/Hook"
+    },
+    "pre-applypatch": {
+      "$ref": "#/$defs/Hook"
+    },
+    "post-applypatch": {
+      "$ref": "#/$defs/Hook"
+    },
+    "pre-merge-commit": {
+      "$ref": "#/$defs/Hook"
+    },
+    "prepare-commit-msg": {
+      "$ref": "#/$defs/Hook"
+    },
+    "commit-msg": {
+      "$ref": "#/$defs/Hook"
+    },
+    "post-commit": {
+      "$ref": "#/$defs/Hook"
+    },
+    "pre-rebase": {
+      "$ref": "#/$defs/Hook"
+    },
+    "post-checkout": {
+      "$ref": "#/$defs/Hook"
+    },
+    "post-merge": {
+      "$ref": "#/$defs/Hook"
+    },
+    "pre-push": {
+      "$ref": "#/$defs/Hook"
+    },
+    "pre-receive": {
+      "$ref": "#/$defs/Hook"
+    },
+    "update": {
+      "$ref": "#/$defs/Hook"
+    },
+    "proc-receive": {
+      "$ref": "#/$defs/Hook"
+    },
+    "post-receive": {
+      "$ref": "#/$defs/Hook"
+    },
+    "post-update": {
+      "$ref": "#/$defs/Hook"
+    },
+    "reference-transaction": {
+      "$ref": "#/$defs/Hook"
+    },
+    "push-to-checkout": {
+      "$ref": "#/$defs/Hook"
+    },
+    "pre-auto-gc": {
+      "$ref": "#/$defs/Hook"
+    },
+    "post-rewrite": {
+      "$ref": "#/$defs/Hook"
+    },
+    "sendemail-validate": {
+      "$ref": "#/$defs/Hook"
+    },
+    "fsmonitor-watchman": {
+      "$ref": "#/$defs/Hook"
+    },
+    "p4-changelist": {
+      "$ref": "#/$defs/Hook"
+    },
+    "p4-prepare-changelist": {
+      "$ref": "#/$defs/Hook"
+    },
+    "p4-post-changelist": {
+      "$ref": "#/$defs/Hook"
+    },
+    "p4-pre-submit": {
+      "$ref": "#/$defs/Hook"
+    },
+    "post-index-change": {
+      "$ref": "#/$defs/Hook"
+    }
+  },
+  "additionalProperties": {
+    "properties": {
+      "parallel": {
+        "type": "boolean"
+      },
+      "piped": {
+        "type": "boolean"
+      },
+      "follow": {
+        "type": "boolean"
+      },
+      "fail_on_changes": {
+        "type": "string",
+        "enum": [
+          "true",
+          "1",
+          "0",
+          "false",
+          "never",
+          "always",
+          "ci",
+          "non-ci"
+        ]
+      },
+      "fail_on_changes_diff": {
+        "type": "boolean"
+      },
+      "files": {
+        "type": "string"
+      },
+      "exclude_tags": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "exclude": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "skip": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "array"
+          }
+        ]
+      },
+      "only": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "array"
+          }
+        ]
+      },
+      "setup": {
+        "items": {
+          "$ref": "#/$defs/SetupInstruction"
+        },
+        "type": "array"
+      },
+      "jobs": {
+        "items": {
+          "$ref": "#/$defs/Job"
+        },
+        "type": "array"
+      },
+      "commands": {
+        "additionalProperties": {
+          "$ref": "#/$defs/Command"
+        },
+        "type": "object"
+      },
+      "scripts": {
+        "additionalProperties": {
+          "$ref": "#/$defs/Script"
+        },
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "type": "object"
+  },
+  "type": "object",
+  "title": "Lefthook",
+  "description": "Configuration for Lefthook Git hooks manager."
+}"##
+
+pub const HOOK_START: str = r#"#!/bin/sh
+
+if [ "$LEFTHOOK_VERBOSE" = "1" -o "$LEFTHOOK_VERBOSE" = "true" ]; then
+  set -x
+fi
+
+if [ "$LEFTHOOK" = "0" ]; then
+  exit 0
+fi"#
+
+pub const HOOK_CALL: str = r#"
+
+call_lefthook()
+{
+  if test -n "$LEFTHOOK_BIN"
+  then
+    "$LEFTHOOK_BIN" "$@"
+  "#
+
+pub const HOOK_NODE: str = r#"else
+    dir="$(git rev-parse --show-toplevel)"
+    osArch=$(uname | tr '[:upper:]' '[:lower:]')
+    cpuArch=$(uname -m | sed 's/aarch64/arm64/;s/x86_64/x64/')
+    if test -f "$dir/node_modules/lefthook-${osArch}-${cpuArch}/bin/lefthook"
+    then
+      "$dir/node_modules/lefthook-${osArch}-${cpuArch}/bin/lefthook" "$@"
+    elif test -f "$dir/node_modules/@evilmartians/lefthook/bin/lefthook-${osArch}-${cpuArch}/lefthook"
+    then
+      "$dir/node_modules/@evilmartians/lefthook/bin/lefthook-${osArch}-${cpuArch}/lefthook" "$@"
+    elif test -f "$dir/node_modules/@evilmartians/lefthook-installer/bin/lefthook"
+    then
+      "$dir/node_modules/@evilmartians/lefthook-installer/bin/lefthook" "$@"
+    elif test -f "$dir/node_modules/lefthook/bin/index.js"
+    then
+      "$dir/node_modules/lefthook/bin/index.js" "$@"
+    "#
+
+pub const HOOK_ROOT: str = r#"elif test -f "$dir/@ROOT@/node_modules/lefthook-${osArch}-${cpuArch}/bin/lefthook"
+    then
+      "$dir/@ROOT@/node_modules/lefthook-${osArch}-${cpuArch}/bin/lefthook" "$@"
+    elif test -f "$dir/@ROOT@/node_modules/@evilmartians/lefthook/bin/lefthook-${osArch}-${cpuArch}/lefthook"
+    then
+      "$dir/@ROOT@/node_modules/@evilmartians/lefthook/bin/lefthook-${osArch}-${cpuArch}/lefthook" "$@"
+    elif test -f "$dir/@ROOT@/node_modules/@evilmartians/lefthook-installer/bin/lefthook"
+    then
+      "$dir/@ROOT@/node_modules/@evilmartians/lefthook-installer/bin/lefthook" "$@"
+    elif test -f "$dir/@ROOT@/node_modules/lefthook/bin/index.js"
+    then
+      "$dir/@ROOT@/node_modules/lefthook/bin/index.js" "$@"
+    "#
+
+pub const HOOK_END: str = r#"elif go tool lefthook -h >/dev/null 2>&1
+    then
+      go tool lefthook "$@"
+    elif bundle exec lefthook -h >/dev/null 2>&1
+    then
+      bundle exec lefthook "$@"
+    elif yarn lefthook -h >/dev/null 2>&1
+    then
+      yarn lefthook "$@"
+    elif pnpm lefthook -h >/dev/null 2>&1
+    then
+      pnpm lefthook "$@"
+    elif swift package lefthook >/dev/null 2>&1
+    then
+      swift package --build-path .build/lefthook --disable-sandbox lefthook "$@"
+    elif command -v mint >/dev/null 2>&1
+    then
+      mint run csjones/lefthook-plugin "$@"
+    elif uv run lefthook -h >/dev/null 2>&1
+    then
+      uv run lefthook "$@"
+    elif composer exec lefthook -- -h >/dev/null 2>&1
+    then
+      composer exec lefthook -- "$@"
+    elif mise exec -- lefthook -h >/dev/null 2>&1
+    then
+      mise exec -- lefthook "$@"
+    elif devbox run lefthook -h >/dev/null 2>&1
+    then
+      devbox run lefthook "$@"
+    else
+      echo "Can't find lefthook in PATH""#
+
+pub const HOOK_MUST: str = r#"
+      echo "ERROR: Operation is aborted due to lefthook settings."
+      echo "Make sure lefthook is available in your environment and re-try."
+      echo "To skip these checks use --no-verify git argument or set LEFTHOOK=0 env variable."
+      exit 1"#

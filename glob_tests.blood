@@ -1,0 +1,73 @@
+/// Answers taken from gobwas/glob 0.2.3 and doublestar 4.10.4, the libraries lefthook uses.
+namespace bloodhook
+
+/// Pattern, path, gobwas, doublestar.
+priv const ANSWERS: [(str, str, bool, bool); 60] = [
+    ("[!a]", "*", true, true),
+    ("[!a]*", "*.js", true, true),
+    ("*", "aa.", true, true),
+    ("{.js,.ts}.**/{.js,.ts}", ".ts.js/.js", true, true),
+    ("**[!a]**", "/", true, true),
+    ("*-", "*..ts-", true, true),
+    ("[ab][!a].**", "a-.", true, true),
+    ("*[!a]", ".ts.js", true, true),
+    ("[!a]{.js,.ts}?", "-.tsb", true, true),
+    ("*b", "cbb", true, true),
+    ("*-", "b-", true, true),
+    ("a", "a", true, true),
+    ("[!a]", "b", true, true),
+    ("**?", ".ts.-", true, true),
+    ("src{a*,**/b}", "srcasrc", true, true),
+    ("*.ts", "/.ts", true, false),
+    ("*?[a-c]", ".js/a", true, false),
+    ("{a*,**/b}**", "a", true, false),
+    ("a**", "a.js.ts/c", true, false),
+    ("[ab]*", "bsrc/", true, false),
+    ("/***", "/", true, false),
+    ("{a*,**/b}**", "a/", true, false),
+    (".*", ".tssrca/", true, false),
+    ("{a*,**/b}", "a/", true, false),
+    ("**.ts[!a]*", "/.ts*", true, false),
+    (".*", "./src", true, false),
+    ("?***", "b/", true, false),
+    ("[a-c]?[!a]", "a/.", true, false),
+    ("/****", "/", true, false),
+    ("*?", "-//src.js", true, false),
+    ("**//", "/", false, true),
+    ("**/*", ".tsc*-", false, true),
+    ("**/[!a]*", ".", false, true),
+    ("**/**", "c.js.", false, true),
+    ("**/*", ".tsc", false, true),
+    ("**/*", "*cb.js", false, true),
+    ("**/{a*,**/b}", "a.ts", false, true),
+    ("**/**", "a", false, true),
+    ("*/**", "b", false, true),
+    ("**/*", "a.ts.srcc.", false, true),
+    ("**/{a,b}*", "b", false, true),
+    ("{a,b}**/", "a", false, true),
+    ("*/**", ".ts..", false, true),
+    ("*/**/", ".ts**", false, true),
+    ("**/**/**", "..js", false, true),
+    ("/b[ab]", "-.ts", false, false),
+    ("**/ba", ".js.jsc.ts", false, false),
+    ("b/", "src", false, false),
+    ("?b", "-/a*", false, false),
+    ("b.js**?", "b", false, false),
+    ("/**{a,b}b[!a]", "src-.jsa", false, false),
+    (".js", ".js-aa", false, false),
+    (".ts-.js", ".js.js", false, false),
+    (".ts{a*,**/b}", ".ts.jsa", false, false),
+    ("{a,b}{a,b}.js.ts", ".js.", false, false),
+    ("-.ts", ".ts-", false, false),
+    ("src", "-srcsrc", false, false),
+    ("{a,b}[!a]", "bsrc.*", false, false),
+    ("b[!a]", ".ts/", false, false),
+    ("src", "a-src*", false, false),
+]
+
+test "globs match what the Go libraries match" {
+    for row in ANSWERS {
+        assert glob_match(row.0, row.1, .Loose) == row.2
+        assert glob_match(row.0, row.1, .Doublestar) == row.3
+    }
+}

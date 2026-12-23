@@ -1,0 +1,340 @@
+/// Puts hook files in place and keeps them in step with the config.
+namespace bloodhook
+
+priv fn io(what: str, e: std.sys.IoError) -> Fault { Fault { message: "${what}: ${e.kind}" } }
+
+pub fn make_dir(path: str) needs { std.sys.Fs } fails { Fault } {
+    if is_dir(path) { return }
+    if dir_name(path) != path { make_dir(dir_name(path))? }
+    try { std.sys.Fs.create_dir_mode(path, 0o755)? } catch { e => if !is_dir(path) { fail io("mkdir ${path}", e) } }
+}
+
+pub fn put_file(path: str, text: str) needs { std.sys.Fs } fails { Fault } {
+    try { std.sys.Fs.write(path, std.bytes.of_str(text).view_of().to_vec())? } catch { e => fail io("open ${path}", e) }
+}
+
+priv fn delete(path: str) needs { std.sys.Fs } fails { Fault } { try { std.sys.Fs.remove(path)? } catch { e => fail io("remove ${path}", e) } }
+priv fn drop_tree(path: str) needs { std.sys.Fs } fails { Fault } { if present(path) { try { std.sys.Fs.remove_tree(path)? } catch { e => fail io("remove ${path}", e) } } }
+
+/// The names in a folder, in order.
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<str> = [e.name.clone() for e in try { std.sys.Fs.list(dir)? } catch { e => fail io("open ${dir}", e) }]
+    out.sort()
+    out
+}
+
+// ---- config file ----
+
+/// Unlike the loader this looks at all endings of one name first.
+pub fn main_config(root: str, log: Log) -> Option<str> needs { std.sys.Fs } {
+    let over: str = log.env("LEFTHOOK_CONFIG")
+    if over != "" {
+        let p: str = if is_abs(over) { over } else { join(root, over) }
+        return if present(p) { .Some(p) } else { .None }
+    }
+    for name in MAIN_NAMES { for ext in EXTENSIONS { let p: str = join(root, "${name}${ext}"); if present(p) { return .Some(p) } } }
+    .None
+}
+
+priv fn read_or_create(repo: Repo, mut log: Log) -> Config needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    log.say(.Debug, ["config dir: ", repo.root.clone()])
+    if main_config(repo.root, log) is .None {
+        log.info("config not found, creating...", "")
+        let path: str = join(repo.root, "lefthook.yml")
+        put_file(path, NEW_CONFIG)?
+        log.info("added config: ", path)
+    }
+    try { load_config(repo, mut log)? } catch { Missing { message } => fail Fault { message: message }, Fault { message } => fail Fault { message: message } }
+}
+
+// ---- checksum ----
+
+pub fn sum_path(repo: Repo) -> str { "${repo.info}/lefthook.checksum" }
+
+priv fn config_time(repo: Repo, log: Log) -> Option<i64> needs { std.sys.Fs } {
+    let .Some(p) = main_config(repo.root, log) else { return .None }
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))?.modified.ns / 1000000000) } catch { _ => .None }
+}
+
+/// Whether the hook files fit the config, and which hooks were asked for at install.
+pub fn in_step(repo: Repo, log: Log, c: Config) -> (bool, Vec<str>) needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text(sum_path(repo))? } catch { _ => return (false, []) }
+    let w: Vec<str> = [x.clone() for x in std.text.split(std.text.split(text, "\n")[0], " ") if x != ""]
+    if w.len() < 2 { return (false, []) }
+    let hooks: Vec<str> = if w.len() > 2 { std.text.split(w[2], ",") } else { [] }
+    let time: i64 = try { std.text.parse_i64(w[1])? } catch { _ => return (false, []) }
+    let .Some(now) = config_time(repo, log) else { return (false, hooks) }
+    (time == now || w[0] == config_sum(c), hooks)
+}
+
+// ---- hook files ----
+
+priv fn is_ours(path: str) -> bool needs { std.sys.Fs } {
+    try { std.text.contains(std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of()), "LEFTHOOK") } catch { _ => false }
+}
+
+/// Makes room for a hook file; a hook of someone else is kept as `.old`.
+pub fn clean_hook(log: Log, dir: str, hook: str, force: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let path: str = join(dir, hook)
+    if !present(path) { return }
+    if is_ours(path) { delete(path)?; return }
+    if present("${path}.old") {
+        if !force { fail Fault { message: "can't rename ${hook} to ${hook}.old - file already exists" } }
+        log.info("owerwriting: ", "file ${hook}.old already exists")
+    }
+    try { std.sys.Fs.rename(path, "${path}.old")? } catch { e => fail io("rename ${path}", e) }
+    log.info("renamed: ", "${path} → ${path}.old")
+}
+
+pub struct HookArgs { pub rc: str = "", pub program: str = "", pub must: bool = false, pub roots: Vec<str> = [] }
+
+pub fn hook_text(name: str, a: HookArgs, own: str) -> str {
+    let out: str = HOOK_START.clone()
+    if a.rc != "" { out.push("\n\n[ -f ${a.rc} ] && . ${a.rc}") }
+    out.push(HOOK_CALL)
+    let program: str = std.text.replace(std.text.trim(a.program), "\n", ";")
+    if program != "" { out.push("elif test -n \"${program}\"\n  then\n    ${program} \"$$@\"\n  ") }
+    // Under its own name it goes before a lefthook on `PATH`. Looking for the file costs less than starting it.
+    let me: str = quote(own)
+    let renamed: bool = own != "" && base_name(own) != "lefthook"
+    if renamed { out.push("elif test -x ${me}\n  then\n    ${me} \"$$@\"\n  ") }
+    out.push("elif lefthook -h >/dev/null 2>&1\n  then\n    lefthook \"$$@\"\n  ")
+    if own != "" && !renamed { out.push("elif ${me} -h >/dev/null 2>&1\n  then\n    ${me} \"$$@\"\n  ") }
+    out.push(HOOK_NODE)
+    for r in a.roots { out.push(std.text.replace(HOOK_ROOT, "@ROOT@", r)) }
+    out.push(HOOK_END)
+    if a.must { out.push(HOOK_MUST) }
+    out.push("\n    fi\n  fi\n}\n\ncall_lefthook run \"${name}\" \"$$@\"\n")
+    out
+}
+
+pub fn add_hook(log: Log, dir: str, name: str, a: HookArgs) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.os.Libc } fails { Fault } {
+    let path: str = join(dir, name)
+    put_file(path, hook_text(name, a, log.own_path()))?
+    try { chmod(path, 0o755)? } catch { e => fail io("chmod ${path}", e) }
+}
+
+priv fn roots_of(jobs: Vec<Job>, mut out: Vec<str>) {
+    for j in jobs {
+        let r: str = std.text.trim_matches(j.root, "/")
+        if j.root != "" && !out.contains(r) { out.push(move r) }
+        if j.group is .Some(g) { roots_of(g.jobs, mut out) }
+    }
+}
+
+priv fn hooks_path(repo: Repo, log: Log, where_: str) -> str needs { std.sys.Process, std.sys.Stdio } {
+    try { std.text.trim(output(log, repo.root, ["git", "config", where_.clone(), "core.hooksPath"], How { quiet: true })?) } catch { _ => "" }
+}
+
+/// Stops when `core.hooksPath` sends Git to other hooks, unless told to go on or to unset it.
+priv fn free_hooks_path(repo: Repo, log: Log, force: bool, reset: bool) needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let local: str = hooks_path(repo, log, "--local")
+    let global: str = hooks_path(repo, log, "--global")
+    let has_local: bool = local != "" && clean(local) != "${repo.root}/.git/hooks"
+    if !has_local && global == "" { return }
+    let target: str = if local != "" { local.clone() } else { global.clone() }
+    if !force && !reset {
+        let m: str = ""
+        let hints: Vec<str> = []
+        if local != "" { m.push("core.hooksPath is set locally to '${local}'\n"); hints.push("   git config --unset-all --local core.hooksPath") }
+        if global != "" { m.push("core.hooksPath is set globally to '${global}'\n"); hints.push("   git config --unset-all --global core.hooksPath") }
+        m.push("Custom hooks paths are not supported by default.\n\nReset core.hooksPath automatically:\n  lefthook install --reset-hooks-path\n\nRemove it manually:\n")
+        m.push(std.text.join(hints, "\n"))
+        m.push("\n\nForce installation into current hooks path:\n  lefthook install --force\n\n  Target:\n  ${target}")
+        log.error(m)
+        fail Fault { message: "" }
+    }
+    if has_local { log.warn("core.hooksPath is set locally to '${local}'") }
+    if global != "" { log.warn("core.hooksPath is set globally to '${global}'") }
+    if !reset { log.warn("Installing hooks anyway in '${if has_local { local } else { global }}'"); return }
+    for (name, value) in [("local", local.clone()), ("global", global.clone())] {
+        if value == "" { continue }
+        try { let _ = output(log, repo.root, ["git", "config", "--${name}", "--unset-all", "core.hooksPath"], How {})? } catch { Fault { message } => fail Fault { message: "failed to unset ${name} core.hooksPath: ${message}" } }
+        log.warn("${name} core.hooksPath has been unset.")
+    }
+}
+
+priv fn write_hooks(repo: Repo, log: Log, c: Config, only: Vec<str>, force: bool, reset: bool) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    free_hooks_path(repo, log, force, reset)?
+    try { write_all_hooks(repo, log, c, only, force)? } catch { e => { log.info("sync hooks: ", "✗"); fail e } }
+}
+
+priv fn write_all_hooks(repo: Repo, log: Log, c: Config, only: Vec<str>, force: bool) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let dir: str = repo.hooks_dir(log)?
+    try { make_dir(dir)? } catch { Fault { message } => fail Fault { message: "could not create hooks dir: ${message}" } }
+    let a: HookArgs = HookArgs { rc: c.rc.clone(), program: c.lefthook.clone(), must: c.assert_installed }
+    for h in c.hooks { roots_of(h.commands, mut a.roots); roots_of(h.jobs, mut a.roots) }
+    let done: Vec<str> = []
+    for h in c.hooks {
+        if only.len() > 0 && !only.contains(h.name) { log.say(.Debug, ["skip installing: ", h.name.clone()]); continue }
+        try { clean_hook(log, dir, h.name, force)? } catch { Fault { message } => fail Fault { message: "could not replace the hook: ${message}" } }
+        if !known_hook(h.name) && !c.non_git_hooks { continue }
+        done.push(h.name.clone())
+        try { add_hook(log, dir, h.name, a)? } catch { Fault { message } => fail Fault { message: "could not add the hook: ${message}" } }
+    }
+    if only.len() == 0 && c.hooks.len() == 0 { try { add_hook(log, dir, "prepare-commit-msg", a)? } catch { _ => return } }
+    let .Some(time) = config_time(repo, log) else { fail Fault { message: "could not create a checksum file: unable to get config update timestamp: no lefthook config found" } }
+    try { put_file(sum_path(repo), "${config_sum(c)} ${time} ${std.text.join(only, ",")}\n")? } catch { Fault { message } => fail Fault { message: "could not create a checksum file: ${message}" } }
+    log.info("sync hooks: ", if done.len() > 0 { std.text.join(done, " · ") } else { log.paint(.Gray, "no hooks") })
+}
+
+// ---- remotes ----
+
+priv fn sync_remote(repo: Repo, log: Log, r: Remote, force: bool) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    make_dir(repo.remotes_dir())?
+    let dir: str = repo.remote_dir(r.url, r.ref)
+    log.spin_add("fetching remotes")
+    log.spin_on(true)
+    log.spin_tick(80)
+    let bad: Option<Fault> = try { get_remote(repo, log, r, dir, force)?; .None } catch { e => .Some(e) }
+    log.spin_drop("fetching remotes")
+    log.spin_on(false)
+    if move bad is .Some(e) { fail e }
+}
+
+priv fn get_remote(repo: Repo, log: Log, r: Remote, dir: str, force: bool) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let how: How = How { quiet: true, fresh: true }
+    if force { drop_tree(dir)? }
+    else if present(dir) {
+        log.debug("Updating remote config repository: ${dir}")
+        if r.ref != "" { fetch_ref(log, dir, r.ref)? } else { let _ = output(log, "", ["git", "-C", dir.clone(), "pull", "--quiet"], how)? }
+        return
+    }
+    log.debug("Cloning remote config repository: ${dir}/${base_name(dir)}")
+    let words: Vec<str> = ["git", "-C", repo.remotes_dir(), "clone", "--quiet", "--origin", "origin", "--depth", "1"]
+    if r.ref != "" { words.push("--branch"); words.push(r.ref.clone()) }
+    words.push(r.url.clone())
+    words.push(base_name(dir))
+    let _ = output(log, "", words, how)?
+    if r.ref != "" { fetch_ref(log, dir, r.ref)? }
+}
+
+priv fn old_enough(repo: Repo, log: Log, r: Remote) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if r.refetch || r.every == "always" { return true }
+    if r.every == "never" { return false }
+    let path: str = "${repo.remote_dir(r.url, r.ref)}/.git/FETCH_HEAD"
+    let at: i64 = try { std.sys.Fs.stat(path)?.modified.ns } catch {
+        e => { if e.kind is .NotFound { return true }; log.warn("Failed to detect last fetch time: ${e.kind}"); return false },
+    }
+    if r.every == "" { return false }
+    let .Some(span) = parse_span(r.every) else { log.warn("Couldn't parse refetch frequency ${r.every}. Will continue anyway: time: invalid duration \"${r.every}\""); return false }
+    std.sys.Clock.wall().ns > at + span
+}
+
+/// Another version of a remote that is on disk already.
+priv fn fallback(repo: Repo, url: str) -> Option<str> needs { std.sys.Fs } {
+    let name: str = remote_name(url, "")
+    let list: Vec<str> = try { names_in(repo.remotes_dir())? } catch { _ => return .None }
+    list.reverse()
+    for n in list {
+        if n == name { return .Some("") }
+        if std.text.starts_with(n, "${name}-") { return .Some(n[name.len() + 1..n.len()].clone()) }
+    }
+    .None
+}
+
+/// Brings remotes and hook files up to date before a run.
+pub fn sync(repo: Repo, mut log: Log, move c: Config, fetch: bool) -> Config needs { std.sys.Clock, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    if fetch && c.remotes.len() > 0 {
+        let kept: Vec<str> = []
+        let fresh: bool = false
+        for i in 0..c.remotes.len() {
+            let r: Remote = c.remotes[i].clone()
+            if r.url == "" { continue }
+            if old_enough(repo, log, r) {
+                let ok: bool = try { sync_remote(repo, log, r, false)?; true } catch { _ => false }
+                if !ok {
+                    let .Some(ref) = fallback(repo, r.url) else { log.warn("Couldn't sync from ${r.url}. Will continue without that remote."); continue }
+                    if ref != "" { log.warn("Couldn't sync ${r.url} ${r.ref}. Will continue with fallback version: ${ref}.") }
+                    else { log.warn("Couldn't sync ${r.url} ${r.ref}. Will continue with old version.") }
+                    c.remotes[i].ref = ref.clone()
+                }
+                fresh = true
+            }
+            kept.push(remote_name(r.url, c.remotes[i].ref))
+        }
+        if fresh { c = try { reload(repo, mut log, c)? } catch { Fault { message } => fail Fault { message: "failed to reread the config: ${message}" } } }
+        if kept.len() > 0 {
+            for name in names_in(repo.remotes_dir())? {
+                if kept.contains(name) { continue }
+                let path: str = join(repo.remotes_dir(), name)
+                log.say(.Debug, ["Removing stale remote: ", path.clone()])
+                try { drop_tree(path)? } catch { _ => log.say(.Error, ["failed to drop stale remote path: ", path.clone()]) }
+            }
+        }
+    }
+    let (ok, hooks): (bool, Vec<str>) = in_step(repo, log, c)
+    if !ok { try { write_hooks(repo, log, c, hooks, false, false)? } catch { Fault { message } => log.warn("Skipping hook sync: ${message}") } }
+    c
+}
+
+/// Reads the config again, with the versions of the remotes we have now.
+priv fn reload(repo: Repo, mut log: Log, c: Config) -> Config needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    log.debug("Reloading config...")
+    let raw: Raw = try { load_raw(repo, log)? } catch { Missing { message } => fail Fault { message: message }, Fault { message } => fail Fault { message: message } }
+    set(mut raw.main, "remotes", get(config_val(c, false), "remotes"))
+    raw.second = load_second(repo, log, raw.main)?
+    let _ = cut(mut raw.second, "remotes")
+    build_config(mut log, move raw)?
+}
+
+// ---- commands ----
+
+pub fn install(repo: Repo, mut log: Log, only: Vec<str>, force: bool, reset: bool) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let c: Config = read_or_create(repo, mut log)?
+    let fresh: bool = false
+    for r in c.remotes {
+        if r.url == "" { continue }
+        try { sync_remote(repo, log, r, force)?; fresh = true } catch { Fault { message } => log.warn("Couldn't sync from ${r.url}. Will continue anyway: ${message}") }
+    }
+    if fresh { c = read_or_create(repo, mut log)? }
+    write_hooks(repo, log, c, only, force, reset)?
+    let ai: bool = c.ai.kind == .Map
+    if ai { check_agents(log, c)? }
+    let copilot: str = "${repo.root}/${AGENTS[3].1}"
+    if present(copilot) { delete(copilot)?; log.debug("${copilot} removed") }
+    if ai { install_agents(repo, log, c)? }
+}
+
+pub fn uninstall(repo: Repo, log: Log, force: bool, configs: bool) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let dir: str = repo.hooks_dir(log)?
+    for name in names_in(dir)? {
+        let path: str = join(dir, name)
+        // An `.old` file may have been moved back already.
+        if !present(path) || (!is_ours(path) && !force) { continue }
+        try { delete(path)?; log.debug("${path} removed") } catch { Fault { message } => log.error("Failed removing ${path}: ${message}") }
+        if present("${path}.old") {
+            try { std.sys.Fs.rename("${path}.old", path)?; log.debug("${path}.old renamed to ${name}") } catch { e => log.error("Failed renaming ${path}.old: ${e.kind}") }
+        }
+    }
+    let sum: str = sum_path(repo)
+    if present(sum) { try { delete(sum)?; log.debug("${sum} removed") } catch { Fault { message } => log.error("Failed removing ${sum}: ${message}") } }
+    else { log.debug("${sum} not found, skipping") }
+    try { uninstall_agents(repo, log)? } catch { Fault { message } => log.error("Failed removing AI hooks: ${message}") }
+    if configs {
+        for names in [MAIN_NAMES, LOCAL_NAMES] { for name in names { for ext in [".yml", ".yaml", ".toml", ".json"] {
+            let path: str = "${repo.root}/${name}${ext}"
+            if !present(path) { continue }
+            try { delete(path)?; log.debug("${path} removed") } catch { Fault { message } => log.error("Failed removing file ${path}: ${message}") }
+        } } }
+    }
+    drop_tree(repo.remotes_dir())?
+}
+
+pub fn add(repo: Repo, mut log: Log, hook: str, dirs: bool, force: bool) needs { std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    if !known_hook(hook) { fail Fault { message: "skip adding, hook is unavailable: ${hook}" } }
+    let dir: str = repo.hooks_dir(log)?
+    clean_hook(log, dir, hook, force)?
+    make_dir(dir)?
+    add_hook(log, dir, hook, HookArgs {})?
+    if !dirs { return }
+    let (global, local): (str, str) = try { let c: Config = load_config(repo, mut log)?; (first_text(c.source_dir, ".lefthook"), first_text(c.source_dir_local, ".lefthook-local")) } catch { _ => (".lefthook", ".lefthook-local") }
+    make_dir(join(join(repo.root, global), hook))?
+    make_dir(join(join(repo.root, local), hook))?
+}
+
+pub fn installed(repo: Repo, mut log: Log) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if main_config(repo.root, log) is .None { return false }
+    let c: Config = try { load_config(repo, mut log)? } catch { Missing { message } => fail Fault { message: message }, Fault { message } => fail Fault { message: message } }
+    in_step(repo, log, c).0
+}

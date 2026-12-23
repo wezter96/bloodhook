@@ -1,0 +1,167 @@
+/// The command line, read the way urfave/cli reads it for lefthook.
+namespace bloodhook
+
+@derive(Copy, Eq)
+priv enum Takes { Nothing, Text, List, OnOff }
+
+priv struct Flag { names: Vec<str>, takes: Takes = .Nothing }
+
+pub struct Args { pub flags: Vec<(str, str)> = [], pub rest: Vec<str> = [] }
+
+pub fn Args.on(a: Args, name: str) -> bool { a.text(name, "false") == "true" }
+pub fn Args.given(a: Args, name: str) -> bool { a.flags.any({ f => f.0 == name }) }
+pub fn Args.text(a: Args, name: str, other: str) -> str {
+    let out: str = other.clone()
+    for f in a.flags { if f.0 == name { out = f.1.clone() } }
+    out
+}
+/// Every value of a flag that may be given more than once; commas also separate.
+pub fn Args.list(a: Args, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in a.flags { if f.0 == name { for s in std.text.split(f.1, ",") { out.push(std.text.trim(s)) } } }
+    out
+}
+
+pub const COMMANDS: [str; 10] = ["run", "install", "uninstall", "check-install", "dump", "add", "validate", "version", "self-update", "completion"]
+
+priv fn plain(names: Vec<str>) -> Flag { Flag { names: names.clone() } }
+
+/// Flags in the order of the help text, the long name first.
+priv fn flags_of(command: str) -> Vec<Flag> {
+    let v: Flag = plain(["verbose", "v"])
+    let f: Flag = plain(["force", "f"])
+    let out: Vec<Flag> = match command {
+        "run" => [v, Flag { names: ["colors"], takes: .Text }, Flag { names: ["job"], takes: .List }, Flag { names: ["tag"], takes: .List }, Flag { names: ["command"], takes: .List },
+            Flag { names: ["exclude"], takes: .List }, Flag { names: ["file"], takes: .List }, f, plain(["all-files"]), plain(["no-auto-install"]), plain(["no-stage-fixed"]),
+            plain(["no-tty"]), plain(["skip-lfs"]), Flag { names: ["fail-on-changes"], takes: .OnOff }, plain(["files-from-stdin"])],
+        "install" => [f, plain(["reset-hooks-path", "r"]), v],
+        "uninstall" => [v, f, plain(["remove-configs"])],
+        "check-install" | "validate" => [v],
+        "dump" => [Flag { names: ["format", "f"], takes: .Text }],
+        "add" => [f, plain(["create-dirs", "dirs"]), v],
+        "version" => [v, plain(["full", "f"])],
+        "self-update" => [plain(["yes", "y"]), f, v],
+        "" => [],
+        _ => [],
+    }
+    out.push(plain(["help", "h"]))
+    if command == "" { out.push(plain(["version", "v"])) }
+    out
+}
+
+/// The flag's long name, what it takes, and whether this spelling turns it off.
+priv fn look_up(flags: Vec<Flag>, name: str) -> Option<(str, Takes, bool)> {
+    for f in flags {
+        if f.names.contains(name) { return .Some((f.names[0].clone(), f.takes, false)) }
+        if f.takes == .OnOff && name == "no-${f.names[0]}" { return .Some((f.names[0].clone(), f.takes, true)) }
+    }
+    .None
+}
+
+/// Reads the arguments of one command. The top level stops at the name of a command.
+pub fn parse_args(command: str, words: Vec<str>) -> Args fails { Fault } {
+    let flags: Vec<Flag> = flags_of(command)
+    let out: Args = Args {}
+    let i: u64 = 0
+    while i < words.len() {
+        let w: str = std.text.trim(words[i])
+        i += 1
+        if w == "--" { out.rest.append_cloned(words[i..words.len()].to_vec()); return out }
+        if w == "" || w == "-" || w.byte(0) != '-' {
+            out.rest.push(words[i - 1].clone())
+            if command == "" && is_command(w) { out.rest.append_cloned(words[i..words.len()].to_vec()); return out }
+            continue
+        }
+        let long: bool = w.byte(1) == '-'
+        let c: u8 = w.byte(1)
+        if !long && c < 128 && !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { out.rest.append_cloned(words[i - 1..words.len()].to_vec()); return out }
+        let dashes: u64 = if long { 2 } else { 1 }
+        let name: str = w[dashes..w.len()].clone()
+        let value: Option<str> = .None
+        if std.text.contains(name, "=") {
+            let p: Vec<str> = std.text.splitn(name, "=", 2)
+            value = .Some(std.text.splitn(words[i - 1], "=", 2)[1].clone())
+            name = p[0].clone()
+        }
+        let .Some((key, takes, off)) = look_up(flags, name) else { fail Fault { message: "flag provided but not defined: -${name}" } }
+        if takes == .Nothing || takes == .OnOff {
+            let given: str = value ?? ""
+            let yes: bool = match if given == "" { "true" } else { given } {
+                "1" | "t" | "T" | "true" | "TRUE" | "True" => true,
+                "0" | "f" | "F" | "false" | "FALSE" | "False" => false,
+                x => fail Fault { message: "invalid value \"${x}\" for flag -${name}: strconv.ParseBool: parsing \"${x}\": invalid syntax" },
+            }
+            out.flags.push((key, if yes != off { "true" } else { "false" }))
+            continue
+        }
+        if value is .None {
+            if i >= words.len() { fail Fault { message: "flag needs an argument: ${w}" } }
+            value = .Some(words[i].clone())
+            i += 1
+        }
+        let text: str = value ?? ""
+        if command == "dump" && !["", "yaml", "toml", "json"].any({ x => x == text }) { fail Fault { message: "invalid value \"${text}\" for flag -${name}: invalid 'format' value, supported: 'toml', 'yaml', 'json'" } }
+        out.flags.push((key, text))
+    }
+    out
+}
+
+pub fn is_command(w: str) -> bool { if w == "help" || w == "h" { return true }; for c in COMMANDS { if c == w { return true } }; false }
+
+// ---- did you mean ----
+
+/// Jaro-Winkler likeness, from 0 to 1.
+priv fn likeness(a: str, b: str) -> f64 {
+    if a == "" || b == "" { return if a == b { 1.0 } else { 0.0 } }
+    let longest: u64 = if a.len() > b.len() { a.len() } else { b.len() }
+    let reach: u64 = if longest / 2 > 1 { longest / 2 - 1 } else { 0 }
+    let in_a: Vec<u8> = []
+    let used: Vec<bool> = [false for _ in 0..b.len()]
+    for i in 0..a.len() {
+        let j: u64 = if i > reach { i - reach } else { 0 }
+        while j < b.len() && j <= i + reach {
+            if !used[j] && a.byte(i) == b.byte(j) { used[j] = true; in_a.push(a.byte(i)); break }
+            j += 1
+        }
+    }
+    if in_a.len() == 0 { return 0.0 }
+    let in_b: Vec<u8> = [b.byte(j) for j in 0..b.len() if used[j]]
+    let moved: u64 = 0
+    for i in 0..in_a.len() { if in_a[i] != in_b[i] { moved += 1 } }
+    let m: f64 = in_a.len().to_f64()
+    let d: f64 = (m / a.len().to_f64() + m / b.len().to_f64() + (m - moved.to_f64() / 2.0) / m) / 3.0
+    if d <= 0.7 { return d }
+    let same: u64 = 0
+    while same < 4 && same < a.len() && same < b.len() && a.byte(same) == b.byte(same) { same += 1 }
+    d + 0.1 * same.to_f64() * (1.0 - d)
+}
+
+priv fn closest(names: Vec<str>, given: str) -> str {
+    let best: f64 = 0.0
+    let out: str = ""
+    for n in names { let d: f64 = likeness(n, given); if d > best { best = d; out = n.clone() } }
+    out
+}
+
+pub fn close_command(given: str) -> str {
+    let names: Vec<str> = []
+    for c in COMMANDS { if c != "completion" { names.push(c.clone()); names.push("help"); names.push("h") } }
+    names.push("completion")
+    closest(names, given)
+}
+
+pub fn close_flag(given: str) -> str {
+    let n: str = closest(["help", "h", "version", "v"], given)
+    if n == "" { "" } else { "${if n.len() == 1 { "-" } else { "--" }}${n}" }
+}
+
+/// Flags not used yet, for the shell to offer.
+pub fn flags_left(command: str, a: Args) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in flags_of(command) {
+        if a.given(f.names[0]) { continue }
+        for n in f.names { if n.len() > 1 { out.push("--${n}") } }
+        if f.takes == .OnOff { out.push("--no-${f.names[0]}") }
+    }
+    out
+}

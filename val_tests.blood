@@ -1,0 +1,20 @@
+/// Reading and mixing configs.
+namespace bloodhook
+
+priv fn run_of(source: str, ext: str) -> str {
+    let v: Val = try { read_config(source, ext)? } catch { Fault { message } => return "error: ${message}" }
+    get(get(v, "pre-commit"), "run").s
+}
+
+test "all formats give the same config" {
+    assert run_of("pre-commit:\n  run: a b\n", ".yml") == "a b"
+    assert run_of("pre-commit:\r\n  run: a b\r\n", ".yml") == "a b"
+    assert run_of("{\"pre-commit\": {\"run\": \"a b\"}}", ".json") == "a b"
+    assert run_of("{// note\n\"pre-commit\": {/* x */ \"run\": \"a b\",},}", ".jsonc") == "a b"
+    assert run_of("[pre-commit]\nrun = \"a b\"\n", ".toml") == "a b"
+}
+
+test "only the first YAML document counts, and a double key is an error" {
+    assert run_of("pre-commit:\n  run: one\n---\npre-commit:\n  run: two\n", ".yml") == "one"
+    assert std.text.starts_with(run_of("pre-commit:\n  run: one\npre-commit:\n  run: two\n", ".yml"), "error: yaml: line 3")
+}

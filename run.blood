@@ -1,0 +1,484 @@
+/// Runs one hook: its jobs, the unstaged changes that must stay out of the way, and the report.
+namespace bloodhook
+
+@derive(Copy, Eq)
+pub enum Status { Skipped, Passed, Failed }
+
+pub struct Res {
+    pub name: str
+    pub status: Status
+    pub text: str = ""
+    pub ns: i64 = 0
+    /// Results of the jobs in a group; `.None` for a job.
+    pub sub: Option<Vec<Res>> = .None
+    /// Files to stage when the run is over.
+    pub fixed: Vec<str> = []
+    /// When it ended, to list parallel jobs in the order they finished.
+    pub at: u64 = 0
+}
+
+pub struct Outcome { pub results: Vec<Res> = [], pub error: str = "", pub changed: bool = false }
+
+priv fn skip(name: str, why: str) -> Res { Res { name: name.clone(), status: .Skipped, text: why.clone() } }
+priv fn failed(name: str, text: str, ns: i64) -> Res { Res { name: name.clone(), status: .Failed, text: text.clone(), ns: ns } }
+
+pub fn printable(job: Job, id: u64) -> str {
+    if job.name != "" { job.name.clone() } else if job.run != "" { job.run.clone() } else if job.script != "" { job.script.clone() } else { "#${id}" }
+}
+
+priv const INVALID: str = "either `run`,`script`, or `group` must be provided for a job"
+
+priv fn World.reason(w: World, log: Log, s: Scope, job: Job, name: str) -> str needs { std.sys.Process, std.sys.Stdio } {
+    if w.skipped(log, job.skip, job.only) { "by condition" }
+    else if overlap(s.exclude_tags, s.tags) { "tags" }
+    else if s.exclude_tags.contains(name) { "name" }
+    else { "" }
+}
+
+priv fn since(start: u64) -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() - start).to_i64() }
+
+priv fn World.run_job(w: World, log: Log, stop: std.sync.Atomic<u32>, s: Scope, id: u64, job: Job) -> Res
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys }
+{
+    let start: u64 = std.sys.Clock.now()
+    let name: str = printable(job, id)
+    let single: bool = job.run != "" || job.script != ""
+    if (job.run != "" && job.script != "") || (!single && job.group is .None) { return failed(name, INVALID, 0) }
+    if single {
+        if s.only_jobs.len() > 0 && !s.only_jobs.contains(job.name) { return skip(name, "by passed job") }
+        if w.opts.only_tags.len() > 0 && !overlap(w.opts.only_tags, job.tags) && !overlap(w.opts.only_tags, s.tags) { return skip(name, "by passed tag") }
+        return w.run_single(log, stop, s, name, job, start)
+    }
+    let .Some(g) = job.group else { return failed(name, INVALID, 0) }
+    let inner: Scope = s.with_job(job)
+    inner.root = first_text(job.root, first_text("", s.root))
+    let title: str = first_text(job.name, "group #${id}")
+    let why: str = w.reason(log, inner, job, title)
+    if why != "" { return Res { name: title, status: .Skipped, text: why, sub: .Some([]) } }
+    inner.names.push(title.clone())
+    if g.jobs.len() == 0 { return Res { name: title, status: .Failed, text: "group must have `jobs`", sub: .Some([]) } }
+    let results: Vec<Res> = if g.parallel { w.together(log, stop, inner, g.jobs) } else { w.in_turn(log, stop, inner, g.jobs, g.piped) }
+    let status: Status = if results.any({ r => r.status == .Failed }) { .Failed } else if results.any({ r => r.status == .Passed }) { .Passed } else { .Skipped }
+    Res { name: title, status: status, ns: since(start), sub: .Some(move results) }
+}
+
+priv fn World.run_single(w: World, log: Log, stop: std.sync.Atomic<u32>, outer: Scope, name: str, job: Job, start: u64) -> Res
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, pty.PtySys }
+{
+    let s: Scope = outer.with_job(job)
+    let why: str = w.reason(log, s, job, name)
+    if why != "" { return skip(name, why) }
+    let (commands, files): (Vec<str>, Vec<str>) = match w.build(log, job, name, s) {
+        .Skip { reason } => return skip(name, reason),
+        .Broken { text } => return failed(name, text, since(start)),
+        .Run { commands, files } => (commands.clone(), files.clone()),
+    }
+    let names: Vec<str> = s.names.clone()
+    names.push(name.clone())
+    let title: str = std.text.join(names, " › ")
+    let interactive: bool = job.interactive && !w.opts.no_tty
+    let live: bool = (s.follow || interactive) && log.shows(EXECUTION)
+    if live { log.executed(title, "", "") }
+    // The spinner would draw over a job that talks to the user.
+    if interactive && !s.follow { log.spin_on(false) }
+    log.spin_add(title)
+    let end: Ended = execute(log, Task {
+        commands: move commands, dir: join(w.repo.root, s.root), env: s.env.clone(), interactive: interactive,
+        use_stdin: job.use_stdin, timeout: job.timeout, live: live, mute: live && !log.shows(EXECUTION_OUT),
+    }, w.input, stop)
+    log.spin_drop(title)
+    if interactive && !s.follow { log.spin_on(true) }
+    if !live { log.executed(title, end.error, std.text.from_utf8_lossy(end.out.view_of())) }
+    let ns: i64 = since(start)
+    if end.error != "" { return failed(name, if end.late { "timeout (${span_text(job.timeout)})" } else { job.fail_text }, ns) }
+    let res: Res = Res { name: name.clone(), status: .Passed, ns: ns }
+    if w.opts.hook == "pre-commit" && job.stage_fixed && !w.opts.no_stage_fixed {
+        if files.len() == 0 {
+            if w.staged.error != "" { log.say(.Warn, ["Couldn't stage fixed files:", w.staged.error.clone()]); return res }
+            files = w.filter(log, w.staged.files, s)
+        }
+        res.fixed = if s.root != "" { [join(s.root, f) for f in files] } else { files }
+    }
+    res
+}
+
+priv fn World.in_turn(w: World, log: Log, stop: std.sync.Atomic<u32>, s: Scope, jobs: Vec<Job>, piped: bool) -> Vec<Res>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys }
+{
+    let out: Vec<Res> = []
+    let broken: bool = false
+    for i in 0..jobs.len() {
+        if broken {
+            let r: Res = skip(printable(jobs[i], i), "broken pipe")
+            if jobs[i].group is .Some(_) && jobs[i].run == "" && jobs[i].script == "" { r.sub = .Some([]) }
+            out.push(move r)
+            continue
+        }
+        let r: Res = w.run_job(log, stop, s, i, jobs[i])
+        if piped && r.status == .Failed { broken = true }
+        out.push(move r)
+    }
+    out
+}
+
+priv struct Numbered { id: u64, job: Job }
+
+priv fn World.together(w: World, log: Log, stop: std.sync.Atomic<u32>, s: Scope, jobs: Vec<Job>) -> Vec<Res>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys }
+{
+    let list: Vec<Numbered> = [Numbered { id: i, job: jobs[i].clone() } for i in 0..jobs.len()]
+    let out: Vec<Res> = std.tasks.par_map_dynamic(list.view_of(), 1, { n =>
+        let r: Res = w.run_job(log, stop, s, n.id, n.job)
+        r.at = std.sys.Clock.now()
+        r
+    })
+    out.sort_by({ a, b => std.Ord.cmp(a.at, b.at) })
+    out
+}
+
+/// The line that says a job ran, then what it printed.
+pub fn Log.executed(log: Log, name: str, error: str, out: str) needs { std.sys.Stdio } {
+    let ok: bool = error == ""
+    if ok && !log.shows(EXECUTION) { return }
+    let b: str = if !ok { "${log.bar(.Red, 1, log.paint(.Red, "${name} › ${error}"))}\n" }
+        else if log.shows(EXECUTION_INFO) { "${log.bar(.Cyan, 1, log.paint(.Cyan, name))}\n" }
+        else { "" }
+    if out != "" && (!ok || log.shows(EXECUTION_OUT)) { b.push(out); b.push("\n") }
+    if b != "" && log.level >= .Info { log.raw(b) }
+}
+
+// ---- before and after the jobs ----
+
+priv fn fixed_files(results: Vec<Res>, mut into: Vec<str>) {
+    for r in results {
+        for f in r.fixed { into.push(f.clone()) }
+        if r.sub is .Some(sub) { fixed_files(sub, mut into) }
+    }
+}
+
+/// What a file looked like before the jobs. Any write changes at least one of these.
+priv struct Look { inode: u64, len: u64, modified: i64, changed: i64 }
+
+priv fn look(path: str) -> Look needs { std.sys.Fs } {
+    try { let s: std.sys.Stat = std.sys.Fs.stat(path)?; Look { inode: s.inode, len: s.len, modified: s.modified.ns, changed: s.changed.ns } } catch { _ => Look { inode: 0, len: 0, modified: 0, changed: 0 } }
+}
+
+pub fn wants_staging(jobs: Vec<Job>) -> bool {
+    jobs.any({ j => j.stage_fixed || (if j.group is .Some(g) { wants_staging(g.jobs) } else { false }) })
+}
+
+priv fn World.looks(w: World, clean: Vec<str>, on: bool) -> std.Map<str, Look> needs { std.sys.Fs } {
+    let m: std.Map<str, Look> = std.Map.new()
+    if on { for f in clean { let _ = m.insert(f.clone(), look("${w.repo.root}/${f}")) } }
+    m
+}
+
+/// Stages what jobs fixed. A staged file that nobody wrote to is the same in the index already.
+priv fn World.stage(w: World, log: Log, results: Vec<Res>, before: std.Map<str, Look>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let all: Vec<str> = []
+    fixed_files(results, mut all)
+    all = [if std.text.starts_with(f, "./") { f[2..f.len()].clone() } else { f.clone() } for f in all]
+    all.sort()
+    all.dedup()
+    let changed: Vec<str> = []
+    for f in all {
+        if before.get_view(f) is .Some(b) {
+            let n: Look = look("${w.repo.root}/${f}")
+            if b.inode != 0 && n.inode == b.inode && n.len == b.len && n.modified == b.modified && n.changed == b.changed { continue }
+        }
+        changed.push(f.clone())
+    }
+    if changed.len() > 0 { w.repo.add(log, changed)? }
+}
+
+priv struct Work { results: Vec<Res> = [], error: str = "", changed: Vec<str> = [], failed_changes: bool = false }
+
+/// Runs the jobs and, when asked, checks that they left the files alone.
+priv fn World.work(w: World, log: Log, stop: std.sync.Atomic<u32>, hook: Hook, s: Scope) -> Work
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys }
+{
+    let before: std.Map<str, str> = std.Map.new()
+    if w.opts.fail_on_changes {
+        before = try { w.repo.changeset(log)? } catch { Fault { message } => return Work { error: "changeset calculation failed: ${message}" } }
+    }
+    let results: Vec<Res> = if hook.parallel { w.together(log, stop, s, hook.jobs) } else { w.in_turn(log, stop, s, hook.jobs, hook.piped) }
+    if !w.opts.fail_on_changes { return Work { results: move results } }
+    let after: std.Map<str, str> = try { w.repo.changeset(log)? } catch { Fault { message } => return Work { results: move results, error: "changeset calculation failed: ${message}" } }
+    let changed: Vec<str> = []
+    before.for_each({ k, v => if !(if after.get_view(k) is .Some(n) { n == v } else { false }) { changed.push(k.clone()) } })
+    after.for_each({ k, _ => if before.get_view(k) is .None { changed.push(k.clone()) } })
+    if changed.len() == 0 { return Work { results: move results } }
+    changed.sort()
+    if w.opts.fail_on_changes_diff {
+        let words: Vec<str> = if log.no_colors { ["git", "diff", "--"] } else { ["git", "diff", "--color", "--"] }
+        try { log.warn(w.repo.run_all(log, words, changed)?) } catch { Fault { message } => log.warn("Failed to diff changed files: ${message}") }
+    }
+    Work { results: move results, error: "files were modified by a hook, and fail_on_changes is enabled", changed: move changed, failed_changes: true }
+}
+
+priv fn add_error(a: str, b: str) -> str { if a == "" { b.clone() } else { "${a}\n${b}" } }
+
+/// Hides unstaged changes, runs the jobs, brings the changes back.
+priv fn World.guarded(w: World, log: Log, stop: std.sync.Atomic<u32>, hook: Hook, s: Scope, changes: Vec<Change>) -> Outcome
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys }
+{
+    if w.opts.hook != "pre-commit" || w.opts.no_stage_fixed {
+        let k: Work = w.work(log, stop, hook, s)
+        return Outcome { results: move k.results, error: move k.error, changed: k.failed_changes }
+    }
+    if w.staged.error != "" {
+        log.warn("Failed to find partially staged files: ${w.staged.error}\n")
+        return Outcome { error: w.staged.error.clone() }
+    }
+    let partial: Vec<str> = partly(changes)
+    let on: bool = wants_staging(hook.jobs)
+    if partial.len() == 0 {
+        let looks: std.Map<str, Look> = w.looks([c.path.clone() for c in changes if c.x != ' ' && c.y == ' '], on)
+        let k: Work = w.work(log, stop, hook, s)
+        try { w.stage(log, k.results, looks)? } catch {
+            Fault { message } => {
+                log.say(.Warn, ["Couldn't stage fixed files:", message.clone()])
+                k.error = add_error(k.error, "couldn't stage fixed files: ${message}")
+                k.failed_changes = false
+            },
+        }
+        return Outcome { results: move k.results, error: move k.error, changed: k.failed_changes }
+    }
+    log.debug("[lefthook] saving partially staged files")
+    let hash: str = try { w.repo.save_unstaged(log, partial)? } catch { Fault { message } => { log.warn("Failed to save unstaged changes: ${message}\n"); return Outcome { error: message } } }
+    if log.level >= .Debug { log.debug_lines([("hide partially staged files: ", partial.clone())]) }
+    try { w.repo.discard(log, partial)? } catch { Fault { message } => { log.warn("Failed to hide unstaged files: ${message}"); return Outcome { error: message } } }
+    let k: Work = w.work(log, stop, hook, s)
+    if k.failed_changes {
+        try { w.repo.discard(log, k.changed)? } catch { Fault { message } => { log.warn("Failed to revert file changes: ${message}"); return Outcome { results: move k.results, error: move k.error, changed: true } } }
+    }
+    let all: bool = false
+    if w.repo.can_restore(log) {
+        let none: std.Map<str, Look> = std.Map.new()
+        try { w.stage(log, k.results, none)? } catch {
+            Fault { message } => {
+                log.say(.Warn, ["Couldn't stage fixed files:", message.clone()])
+                k.error = add_error(k.error, "couldn't stage fixed files: ${message}")
+                k.failed_changes = false
+            },
+        }
+    } else {
+        if k.error != "" { log.say(.Error, ["Error: ", k.error.clone()]) }
+        k.error = "conflict while merging unstaged changes"
+        k.failed_changes = false
+        try { let _ = w.repo.run(log, ["git", "checkout", "."])? } catch { Fault { message } => { log.warn("Failed to restore initial worktree state: ${message}"); return Outcome { results: move k.results, error: message } } }
+        all = true
+        log.warn("Unable to restore previously hidden unstaged changes.\nThis may happen when changes introduced by the hook conflict with your unstaged changes.\nStage all changes with `git add -A` and try again.\n")
+    }
+    try { w.repo.restore(log, all, hash)? } catch { Fault { message } => { log.warn("Failed to restore unstaged files: ${message}"); return Outcome { results: move k.results, error: message } } }
+    Outcome { results: move k.results, error: move k.error, changed: k.failed_changes }
+}
+
+priv const LFS_HOOKS: [str; 4] = ["post-checkout", "post-commit", "post-merge", "pre-push"]
+
+/// Runs Git LFS's own hook when it is installed.
+priv fn World.lfs(w: World, log: Log) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let hook: str = w.opts.hook.clone()
+    let known: bool = false
+    for h in LFS_HOOKS { if h == hook { known = true } }
+    if !known || (hook == "pre-push" && w.opts.git_args.len() == 0) { return }
+    let a: str = "${w.repo.root}/.lfs-required"
+    let b: str = "${w.repo.root}/.lfsconfig"
+    let must: bool = present(a) || present(b)
+    if log.which("git-lfs") is .None {
+        if must {
+            log.error("This Repository requires Git LFS, but 'git-lfs' wasn't found.\nInstall 'git-lfs' or consider reviewing the files:\n  - ${a}\n  - ${b}\n")
+            fail Fault { message: "git-lfs is required" }
+        }
+        return
+    }
+    if log.level >= .Debug { log.debug("[git-lfs] executing hook: git lfs ${hook} ${std.text.join(w.opts.git_args, " ")}") }
+    let cmd: std.sys.Command = std.sys.command("git")
+    cmd.args = ["lfs", hook.clone()]
+    cmd.args.append_cloned(w.opts.git_args)
+    cmd.env = .Some(log.child_env([("LEFTHOOK", "0")], []))
+    let input: std.bytes.Bytes = if hook == "pre-push" { w.input.clone() } else { std.bytes.Bytes.new() }
+    let (out, err, status): (str, str, str) = try {
+        let c: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+        try { c.write_all(input.view_of())? } catch { _ => {} }
+        c.close_stdin()
+        let o: std.sys.Output = c.close()?
+        (o.stdout.clone(), o.stderr.clone(), if o.status == (std.sys.Exit.Code { code: 0 }) { "" } else { exit_text(o.status) })
+    } catch { e => ("", "", "${e.kind}") }
+    out = std.text.trim_matches(out, "\n")
+    err = std.text.trim_matches(err, "\n")
+    if out != "" { log.say(.Debug, ["[git-lfs] stdout: ", out.clone()]) }
+    if err != "" { log.say(.Debug, ["[git-lfs] stderr: ", err.clone()]) }
+    if status != "" { log.say(.Debug, ["[git-lfs] error:  ", status.clone()]) }
+    if status == "" && out != "" { log.info("[git-lfs] stdout: ", out) }
+    if status != "" && must {
+        log.warn("git-lfs command failed")
+        if out != "" { log.say(.Warn, ["[git-lfs] stdout: ", out.clone()]) }
+        if err != "" { log.say(.Warn, ["[git-lfs] stderr: ", err.clone()]) }
+        fail Fault { message: status }
+    }
+}
+
+priv fn World.setup(w: World, log: Log, stop: std.sync.Atomic<u32>, steps: Vec<str>) -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, pty.PtySys }
+{
+    let commands: Vec<str> = []
+    try {
+        for s in steps {
+            let t: Template = w.discover(log, s, "", Scope {})?
+            let (lines, _): (Vec<str>, Vec<str>) = t.fill(log, s, max_line())
+            commands.append_cloned(lines)
+        }
+    } catch { Fault { message } => return message }
+    if log.shows(SETUP) { log.print(log.bar(.Yellow, 1, log.paint(.Yellow, "setup › "))) }
+    execute(log, Task { commands: move commands, dir: try { std.sys.cwd()? } catch { _ => w.repo.root.clone() }, live: true, mute: !log.shows(SETUP) }, w.input, stop).error
+}
+
+/// The whole hook. `changes` is what `git status` said, for pre-commit.
+pub fn World.run_hook(w: World, log: Log, stop: std.sync.Atomic<u32>, hook: Hook, changes: Vec<Change>) -> Outcome
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, pty.PtySys }
+{
+    if w.skipped(log, hook.skip, hook.only) { return Outcome { results: [Res { name: hook.name.clone(), status: .Skipped, text: "hook setting", sub: .Some([]) }] } }
+    if !w.opts.skip_lfs { try { w.lfs(log)? } catch { Fault { message } => return Outcome { error: message } } }
+    if hook.setup.len() > 0 {
+        let e: str = w.setup(log, stop, hook.setup)
+        if e != "" { log.warn("Failed to run setup: ${e}\n") }
+    }
+    if !w.opts.no_tty && !hook.follow { log.spin_on(true) }
+    let s: Scope = Scope { follow: hook.follow, files: hook.files.clone(), exclude_tags: hook.exclude_tags.clone(), exclude: w.opts.exclude.clone(), only_jobs: w.opts.only_jobs.clone() }
+    s.exclude.append_cloned(hook.exclude)
+    let out: Outcome = w.guarded(log, stop, hook, s, changes)
+    log.spin_on(false)
+    if out.error == "" && w.opts.only_jobs.len() > 0 && out.results.len() > 0 && !out.results.any({ r => r.status != .Skipped }) {
+        out.error = "no job matching ${std.text.join(w.opts.only_jobs, ", ")} found in hook \"${hook.name}\""
+    }
+    out
+}
+
+// ---- report ----
+
+priv struct Row { depth: u64, status: Status, name: str, text: str, ns: i64, order: u64 }
+
+priv struct Tally { skipped: u64 = 0, passed: u64 = 0, failed: u64 = 0, bad: bool = false }
+
+priv fn count(results: Vec<Res>, mut t: Tally) {
+    for r in results {
+        if r.status == .Failed { t.bad = true }
+        if r.sub is .Some(sub) { count(sub, mut t); continue }
+        match r.status { .Skipped => t.skipped += 1, .Passed => t.passed += 1, .Failed => t.failed += 1 }
+    }
+}
+
+priv fn shown(log: Log, s: Status) -> bool { log.shows(match s { .Skipped => SKIPS, .Passed => SUCCESS, .Failed => FAILURE }) }
+
+/// Rows in print order: skipped, passed and failed ones, with the jobs of a group under it.
+priv fn rows_of(log: Log, results: Vec<Res>, depth: u64, mut out: Vec<Row>) {
+    for status in [Status.Skipped, Status.Passed, Status.Failed] {
+        for r in results {
+            if r.status != status { continue }
+            let show: bool = shown(log, status)
+            let inner: Vec<Row> = []
+            if r.sub is .Some(sub) {
+                if show || log.shows(SUCCESS) { rows_of(log, sub, depth + 1, mut inner) }
+                let t: Tally = Tally {}
+                count(sub, mut t)
+                // A group stays as the title of passed jobs that are shown.
+                if log.shows(SUCCESS) && t.passed > 0 { show = true }
+            }
+            if !show { continue }
+            out.push(Row { depth: depth, status: status, name: r.name.clone(), text: r.text.clone(), ns: r.ns, order: 0 })
+            out.append_move(move inner)
+        }
+    }
+}
+
+priv fn table(log: Log, rows: Vec<Row>) -> str {
+    let left: Vec<Vec<str>> = []
+    let right: Vec<Vec<str>> = []
+    let lw: u64 = 0
+    let rw: u64 = 0
+    for r in rows {
+        let (sign, color): (str, Paint) = match r.status { .Skipped => ("○", .Gray), .Passed => ("✓", .Green), .Failed => ("✗", .Red) }
+        let a: str = "  ${std.text.repeat("  ", r.depth)}${log.paint(color, sign)} ${log.paint(color, r.name)}"
+        let b: str = ""
+        if r.ns > 0 { b.push(" · "); b.push(log.paint(.Gray, shown_time(r.ns))) }
+        if r.text != "" { b.push(" · "); b.push(log.paint(if r.status == .Skipped { .Yellow } else { .Red }, r.text)) }
+        let al: Vec<str> = std.text.split(a, "\n")
+        let bl: Vec<str> = std.text.split(b, "\n")
+        for l in al { let n: u64 = columns(l); if n > lw { lw = n } }
+        for l in bl { let n: u64 = columns(l); if n > rw { rw = n } }
+        left.push(move al)
+        right.push(move bl)
+    }
+    let out: str = ""
+    for i in 0..left.len() {
+        let n: u64 = if left[i].len() > right[i].len() { left[i].len() } else { right[i].len() }
+        for k in 0..n {
+            let a: str = left[i].get_cloned(k) ?? ""
+            let b: str = right[i].get_cloned(k) ?? ""
+            if out != "" { out.push("\n") }
+            out.push(a)
+            out.push(std.text.repeat(" ", lw - columns(a) + 1))
+            out.push(b)
+            out.push(std.text.repeat(" ", rw - columns(b)))
+        }
+    }
+    out
+}
+
+/// Prints the summary and answers whether anything failed.
+pub fn Log.report(log: Log, results: Vec<Res>, ns: i64) -> bool needs { std.sys.Stdio } {
+    let t: Tally = Tally {}
+    count(results, mut t)
+    if log.shows(SUMMARY) {
+        let parts: Vec<str> = []
+        if t.failed > 0 { parts.push(log.paint(.Red, "✗ ${t.failed} failed")) }
+        if t.passed > 0 { parts.push("${if parts.len() == 0 { log.paint(.Green, "✓ ") } else { "" }}${log.paint(.Green, "${t.passed} passed")}") }
+        if t.skipped > 0 { parts.push("${if parts.len() == 0 { log.paint(.Gray, "○ ") } else { "" }}${log.paint(.Gray, "${t.skipped} skipped")}") }
+        parts.push(log.paint(.Gray, if parts.len() == 0 { "no hooks" } else { shown_time(ns) }))
+        if results.len() > 0 && log.shows(EXECUTION) { log.separator() }
+        log.print(std.text.join(parts, " · "))
+    }
+    let rows: Vec<Row> = []
+    rows_of(log, results, 0, mut rows)
+    if rows.len() > 0 { log.print(table(log, rows)) }
+    t.bad
+}
+
+// ---- spinner ----
+
+priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+pub fn Log.spin_on(log: Log, on: bool) needs { std.sys.Stdio } {
+    if !log.tty { return }
+    if !on { log.raw("") }
+    log.spin.with_mutex { mut s => s.on = on }
+}
+
+pub fn Log.spin_add(log: Log, name: str) { if log.tty { log.spin.with_mutex { mut s => s.names.push(name.clone()) } } }
+
+pub fn Log.spin_drop(log: Log, name: str) {
+    if !log.tty { return }
+    log.spin.with_mutex { mut s => s.names.retain({ n => n != name }) }
+}
+
+/// Draws the next frame.
+pub fn Log.spin_tick(log: Log, width: u64) needs { std.sys.Stdio } {
+    if !log.tty { return }
+    log.spin.with_mutex { mut s =>
+        if s.on {
+            s.frame = (s.frame + 1) % 10
+            s.shown = true
+            let line: str = "\r\u{1b}[K${FRAMES[s.frame]} running${names_text(s.names, if width > 10 { width - 10 } else { 0 })}"
+            try { std.sys.Stdio.write_out(line)? } catch { _ => {} }
+        }
+    }
+}
+
+/// The names that fit, and how many more there are.
+priv fn names_text(names: Vec<str>, room: u64) -> str {
+    if names.len() == 0 { return "" }
+    let all: str = " ${std.text.join(names, ", ")}"
+    if columns(all) + 8 <= room { return all }
+    " ${names.len()} hook${if names.len() == 1 { "" } else { "s" }}"
+}
