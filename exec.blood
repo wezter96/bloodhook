@@ -176,7 +176,7 @@ priv fn on_terminal(log: Log, t: Task, command: str, until: u64, stop: std.sync.
     needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.os.Libc, pty.PtySys }
 {
     let size: pty.WinSize = try { let w: std.sys.Winsize = std.os.term_winsize(1)?; pty.WinSize { rows: w.rows, cols: w.cols, xpixel: w.x_pixels, ypixel: w.y_pixels } } catch { _ => pty.WinSize { rows: 24, cols: 80 } }
-    let options: pty.SpawnOptions = pty.SpawnOptions { cwd: t.dir.clone(), env: .Overlay(t.env.clone()), size: size }
+    let options: pty.SpawnOptions = pty.SpawnOptions { cwd: t.dir.clone(), env: .Overlay { set: t.env.clone() }, size: size }
     let args: Vec<str> = ["-c", command.clone()]
     let started: std.Result<pty.Pty, str> = try { .Ok(open_terminal(direct_words(log, t, command), args, options)?) } catch { e => .Err("start command with PTY: ${e.kind}") }
     match move started {

@@ -38,7 +38,7 @@ npm install --save-dev bloodhook
 npx bloodhook install
 ```
 
-To build it yourself you need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19. On Linux you also need `clang`:
+To build it yourself you need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.28. On Linux you also need `clang`:
 
 ```sh
 git clone https://github.com/wezter96/bloodhook && cd bloodhook

@@ -1,5 +1,6 @@
 /// A Git hook runner with the features of lefthook 2.3.3.
 Package {
+    toolchain: "0.0.28"
     name: "bloodhook"
     version: "0.0.3"
     src: "."
